@@ -12,23 +12,47 @@ import Carbon.HIToolbox
 
 // MARK: - Raw base character (UCKeyTranslate)
 
-/// Returns the base glyph for a key code with all modifiers stripped using UCKeyTranslate.
-func rawBaseCharacter(for keyCode: UInt16) -> String? {
-    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-          let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-    let data = unsafeBitCast(ptr, to: CFData.self) as Data
-    guard let layout = data.withUnsafeBytes({ $0.bindMemory(to: UCKeyboardLayout.self).baseAddress }) else { return nil }
-    var dead: UInt32 = 0
-    var chars = [UniChar](repeating: 0, count: 4)
-    var len = 0
-    let status = UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDown),
-                                0, UInt32(LMGetKbdType()),
-                                OptionBits(kUCKeyTranslateNoDeadKeysMask),
-                                &dead, 4, &len, &chars)
-    guard status == noErr, len > 0 else { return nil }
-    return String(utf16CodeUnits: Array(chars.prefix(len)), count: len)
+/// Runs UCKeyTranslate for `keyCode` with Carbon `modifiers` (dead keys off) in the current keyboard layout.
+///
+/// Uses the current keyboard *layout* rather than the current input source: input methods (Pinyin, Kotoeri,
+/// emoji…) are input sources without layout data, which made every key translate to nothing. The layout
+/// data is only read inside `withUnsafeBytes`; a pointer escaping it may already be freed.
+private func translateKey(_ keyCode: UInt16, modifiers: Int) -> String? {
+    let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
+        ?? TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()
+    guard let source, let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+    let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+    // Carbon modifier bits, shifted down as UCKeyTranslate expects
+    let modifierState = UInt32((modifiers >> 8) & 0xFF)
+    return data.withUnsafeBytes { buffer -> String? in
+        guard let layout = buffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }
+        var dead: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var len = 0
+        let status = UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDown),
+                                    modifierState, UInt32(LMGetKbdType()),
+                                    OptionBits(kUCKeyTranslateNoDeadKeysMask),
+                                    &dead, 4, &len, &chars)
+        guard status == noErr, len > 0 else { return nil }
+        return String(utf16CodeUnits: Array(chars.prefix(len)), count: len)
+    }
 }
 
+/// Returns the base glyph for a key code with all modifiers stripped using UCKeyTranslate.
+func rawBaseCharacter(for keyCode: UInt16) -> String? {
+    translateKey(keyCode, modifiers: 0)
+}
+
+
+/// Text the key produces in the current keyboard layout with Shift / Option / Caps Lock applied
+/// (dead keys off), for key events that arrive without text, such as those seen by a HID-level tap.
+func translatedCharacters(for keyCode: UInt16, shift: Bool, option: Bool, capsLock: Bool) -> String? {
+    var modifiers = 0
+    if shift { modifiers |= shiftKey }
+    if option { modifiers |= optionKey }
+    if capsLock { modifiers |= alphaLock }
+    return translateKey(keyCode, modifiers: modifiers)
+}
 
 // MARK: - KDE Connect special-key mapping
 

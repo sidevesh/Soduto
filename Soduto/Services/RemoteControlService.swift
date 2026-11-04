@@ -12,14 +12,26 @@ import os
 
 /// Service for sending keyboard and mouse input from this Mac to a remote device.
 ///
-/// Implements the outgoing side of the `kdeconnect.mousepad` protocol. When capturing is
-/// active, all Mac keyboard and mouse events are intercepted via a CGEvent tap and forwarded
-/// as `kdeconnect.mousepad.request` packets to the paired target device. The Mac cursor is
-/// hidden and locked to the screen center so the physical pointer stays out of the way.
+/// Implements the outgoing side of the `kdeconnect.mousepad` protocol. While capturing, every Mac keyboard,
+/// mouse and trackpad event is intercepted by a CGEvent tap and forwarded as `kdeconnect.mousepad.request`
+/// packets. Like other input-sharing apps, capture also:
+/// - taps at the HID level, where events enter WindowServer: that is before it matches system keyboard
+///   shortcuts (⌘Tab, ⌃↑ Mission Control, Spotlight…) and before it moves the cursor, so swallowed events
+///   do neither (a session-level tap only sees events after both)
+/// - detaches the cursor from the mouse (`CGAssociateMouseAndMouseCursorPosition`) and hides it, and keeps
+///   re-applying both, because WindowServer resets them when Spaces or the active app change
+/// - swallows trackpad gesture events (Mission Control / Spaces swipes, pinch, rotate)
+/// - makes Soduto the active app for the session (and hands focus back afterwards), like Screen Sharing
+///   and VirtualBox do while they capture the keyboard: WindowServer honours "pause system shortcuts"
+///   (⌃↑ Mission Control, ⌘Tab, Spotlight…) and hides the cursor reliably only for the active app
 ///
-/// Press **Option+Escape** to toggle capture mode.
+/// Two ways in, sharing one capture session so they can't conflict:
+/// - **Control Device** (menu action): manual mode, until ⌥⎋
+/// - **Screen edge** (`kdeconnect.shareinputdevices`, when enabled in Settings): pushing the pointer past
+///   the configured edge hands control over; the device hands it back (`releaseDelta…`) when its pointer
+///   leaves through the same edge. ⌥⎋ works here too.
 ///
-/// Requires Accessibility permissions (System Settings › Privacy & Security › Accessibility).
+/// Requires the Accessibility permission (see `AccessibilityPermission` for where it lives per macOS version).
 public class RemoteControlService: OutgoingService, ObservableObject {
     
     // MARK: ServiceBase
@@ -27,15 +39,25 @@ public class RemoteControlService: OutgoingService, ObservableObject {
     public var userDefaults: UserDefaults = .standard
     public let outgoingPreferenceKey = AppDefaultsStore.Preferences.Services.RemoteControl.outgoingKey
     
+    // MARK: Types
+    
+    enum CaptureMode: Equatable {
+        /// Started from the menu; ends with ⌥⎋
+        case manual
+        /// Started by pushing past `edge`; ends when the device hands control back, or with ⌥⎋
+        case edge(ScreenEdge)
+    }
+    
     // MARK: Properties
     
     public static let serviceId: Service.Id = "com.soduto.services.remotecontrol"
     
     public let incomingCapabilities = Set<Service.Capability>([
-        DataPacket.mousePadKeyboardStatePacketType
+        DataPacket.mousePadKeyboardStatePacketType,
+        DataPacket.shareInputDevicesPacketType
     ])
     public var outgoingCapabilities: Set<Service.Capability> {
-        outgoingEnabled ? [DataPacket.mousePadRequestPacketType] : []
+        outgoingEnabled ? [DataPacket.mousePadRequestPacketType, DataPacket.shareInputDevicesRequestPacketType] : []
     }
     
     @Published public private(set) var isCapturing = false
@@ -45,44 +67,113 @@ public class RemoteControlService: OutgoingService, ObservableObject {
     
     // Set by whoever owns RemoteControlWindowController (e.g. AppDelegate)
     var openPanel: ((Device) -> Void)?
+    private(set) var captureMode: CaptureMode?
+    
+    /// Last `kdeconnect.mousepad.keyboardstate` reported per device: whether it can receive typed keys
+    /// (KDE Connect Android needs its "Keyboard receiver (via accessibility)" or Remote Keyboard enabled).
+    private var remoteKeyboardStates: [Device.Id: Bool] = [:]
+    
+    /// Paired, reachable devices, for picking the screen-edge target
+    private var connectedDevices: [Device.Id: Device] = [:]
+    
+    private let overlay = ControlOverlay()
+    private let edgeTrigger = ScreenEdgeTrigger()
+    private var defaultsObserver: NSObjectProtocol?
+    private var terminateObserver: NSObjectProtocol?
     
     private var targetDevice: Device?
     private var eventTap: CFMachPort?
     private var eventRunLoopSource: CFRunLoopSource?
     private var optionKeyPressed = false
     private var isDragging = false
-    private var originalMouseLocation: NSPoint?
-    private var invisibleCursor: NSCursor?
     private var escapeMonitor: Any?
+    /// How many times this session hid the cursor (hiding is counted; showing must balance it)
+    private var cursorHideCount = 0
+    private var cursorGuardTimer: Timer?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var areSystemShortcutsPaused = false
+    /// App to give focus back to when the session ends
+    private var previousActiveApp: NSRunningApplication?
+    /// Invisible window over the screen with the (hidden) cursor; see `showShield()`
+    private var shieldWindow: NSWindow?
+    /// Last time focus was taken back from another app (rate-limited so two apps can't fight over it)
+    private var lastFocusReclaim = Date.distantPast
+    /// `NSCursor.hide()` calls this session made (they must be balanced too)
+    private var appCursorHideCount = 0
     
     /// Exposes the connected device type to the CGEvent tap callback (which has no `self`).
     var targetDeviceType: DeviceType? { targetDevice?.type }
     
-    // Scroll/swipe accumulation for lock mode — mirrors TrackpadNSView's logic
+    // Scroll/swipe accumulation while capturing
     private var lockScrollAccumDx: Double = 0
     private var lockScrollAccumDy: Double = 0
     private var lockScrollStart: Date?
+    
+    /// Trackpad gesture event types (NSEvent.EventType raw values), swallowed while capturing so Mission
+    /// Control, Spaces swipes, Launchpad pinch, Look Up etc. don't act on the Mac. Several of these have no
+    /// public `CGEventType` case, hence raw values.
+    fileprivate static let gestureEventTypes: [UInt32] = [
+        18, // rotate
+        19, // beginGesture
+        20, // endGesture
+        29, // gesture (includes the Dock's Mission Control / Spaces swipe tracking)
+        30, // magnify
+        31, // swipe
+        32, // smartMagnify
+        33, // quickLook
+        34  // pressure (Force Touch)
+    ]
+    
+    
+    // MARK: Init
+    
+    public init() {
+        edgeTrigger.onTrigger = { [weak self] edge, along in
+            self?.edgeTriggered(edge: edge, along: along)
+        }
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.updateEdgeTrigger()
+        }
+        // Never leave the cursor hidden or shortcuts paused behind
+        terminateObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.stopCapturing()
+        }
+    }
     
     
     // MARK: Service
     
     public func handleDataPacket(_ dataPacket: DataPacket, fromDevice device: Device, onConnection connection: Connection) -> Bool {
-        guard dataPacket.isMousePadKeyboardStatePacket else { return false }
-        if let state = dataPacket.body["state"] as? NSNumber {
-            DispatchQueue.main.async { self.remoteKeyboardEnabled = state.boolValue }
+        switch dataPacket.type {
+        case DataPacket.mousePadKeyboardStatePacketType:
+            if let state = dataPacket.body["state"] as? NSNumber {
+                remoteKeyboardStates[device.id] = state.boolValue
+                DispatchQueue.main.async { self.remoteKeyboardEnabled = state.boolValue }
+            }
+            return true
+        case DataPacket.shareInputDevicesPacketType:
+            handleControlReleased(dataPacket, from: device)
+            return true
+        default:
+            return false
         }
-        return true
     }
     
     public func setup(for device: Device) {
         // Reset remoteKeyboardEnabled to trigger view re-evaluation after identity extension fields are refreshed.
         DispatchQueue.main.async { self.remoteKeyboardEnabled = false }
+        guard device.pairingStatus == .Paired else { return }
+        connectedDevices[device.id] = device
+        updateEdgeTrigger()
     }
     
     public func cleanup(for device: Device) {
+        remoteKeyboardStates.removeValue(forKey: device.id)
+        connectedDevices.removeValue(forKey: device.id)
         if targetDevice?.id == device.id {
             stopCapturing()
         }
+        updateEdgeTrigger()
     }
     
     
@@ -97,24 +188,20 @@ public class RemoteControlService: OutgoingService, ObservableObject {
         guard outgoingEnabled, device.pairingStatus == .Paired, device.isReachable else { return [] }
         if isCapturing && targetDevice?.id == device.id {
             return [ServiceAction(id: ActionId.stopInputCapturing.rawValue,
-                                  title: "Unlock Capture",
-                                  description: "Release mouse and keyboard lock",
+                                  title: "Stop Controlling Device",
+                                  description: "Release the mouse and keyboard (⌥⎋)",
                                   service: self, device: device)]
         }
         return [ServiceAction(id: ActionId.startInputCapturing.rawValue,
                               title: "Control Device",
-                              description: "Open remote control panel",
+                              description: "Use this Mac's mouse and keyboard on the device; press ⌥⎋ to stop",
                               service: self, device: device)]
     }
     
     public func performAction(_ id: ServiceAction.Id, forDevice device: Device, userInfo: [String: Any]?) {
         switch id {
         case ActionId.startInputCapturing.rawValue:
-            if let panel = openPanel {
-                panel(device)
-            } else {
-                Logger.services.error("RemoteControlService: openPanel not set — window controller not wired up")
-            }
+            startCapturing(for: device, mode: .manual)
         case ActionId.stopInputCapturing.rawValue:
             stopCapturing()
         default:
@@ -123,47 +210,114 @@ public class RemoteControlService: OutgoingService, ObservableObject {
     }
     
     
-    // MARK: Capturing
+    // MARK: Screen edge
     
-    /// Shows an accessibility permission alert if not yet granted. System notification alone is too subtle.
-    func checkAccessibilityForLock() {
-        let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-        guard !AXIsProcessTrustedWithOptions(options) else { return }
-        
-        DispatchQueue.main.async {
-            let alert = NSAlert()
-            alert.messageText = "Accessibility Permissions Required"
-            alert.informativeText = "Lock Input captures all keyboard and mouse events to control the remote device. Soduto needs Accessibility permissions to do this.\n\nGrant access in System Settings › Privacy & Security › Accessibility, then press ⌥+⎋ to activate Lock Input."
-            alert.addButton(withTitle: "Open System Settings")
-            alert.addButton(withTitle: "Later")
-            if alert.runModal() == .alertFirstButtonReturn {
-                if #available(macOS 13.0, *) {
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-                } else {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/PreferencePanes/Security.prefPane"))
-                }
-            }
-        }
+    /// Whether a device supports the screen-edge handover (needs KDE Connect's "Input devices receiver")
+    static func supportsEdgeControl(_ device: Device) -> Bool {
+        device.incomingCapabilities.contains(DataPacket.shareInputDevicesRequestPacketType)
     }
     
-    func startCapturing(for device: Device) {
-        guard !isCapturing, device.pairingStatus == .Paired else { return }
-        
-        let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-        guard AXIsProcessTrustedWithOptions(options) else {
-            Logger.services.notice("Accessibility permissions not granted for remote control; prompting user...")
-            checkAccessibilityForLock()  // reuse the same visible alert
+    /// The device the screen edge hands control to: the one chosen in Settings, or else the only
+    /// connected device that supports it
+    var edgeTargetDevice: Device? {
+        let chosenId = AppDefaultsStore.Preferences.EdgeControl.deviceId
+        let candidates = connectedDevices.values.filter { $0.isReachable && Self.supportsEdgeControl($0) }
+        if !chosenId.isEmpty {
+            return candidates.first { $0.id == chosenId }
+        }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+    
+    /// Runs the edge watcher only while edge control is on and its device is connected (and not while capturing)
+    private func updateEdgeTrigger() {
+        let prefs = AppDefaultsStore.Preferences.EdgeControl.self
+        guard outgoingEnabled, prefs.isEnabled, !isCapturing, edgeTargetDevice != nil,
+              let edge = ScreenEdge(rawValue: prefs.edge) else {
+            edgeTrigger.stop()
             return
         }
+        edgeTrigger.start(edge: edge)
+    }
+    
+    private func edgeTriggered(edge: ScreenEdge, along: CGFloat) {
+        guard !isCapturing, let device = edgeTargetDevice else { return }
+        Logger.services.info("Pointer pushed past the \(edge.rawValue, privacy: .public) edge; handing control to \(device.name, privacy: .public)")
+        guard startCapturing(for: device, mode: .edge(edge)) else { return }
+        // Tell the device where the pointer left this Mac; it places its pointer at the matching edge
+        let position = Int(along.rounded())
+        device.send(DataPacket(type: DataPacket.shareInputDevicesRequestPacketType, body: [
+            "exitEdge": edge.qtEdge as NSNumber,
+            "deltax": position as NSNumber,
+            "deltay": position as NSNumber
+        ]))
+    }
+    
+    /// The device's pointer left through the edge it entered from: give the keyboard and mouse back and
+    /// put the Mac pointer where it crossed
+    private func handleControlReleased(_ packet: DataPacket, from device: Device) {
+        guard case .edge(let edge) = captureMode, targetDevice?.id == device.id else { return }
+        let releaseX = (packet.body["releaseDeltax"] as? NSNumber)?.doubleValue ?? 0
+        let releaseY = (packet.body["releaseDeltay"] as? NSNumber)?.doubleValue ?? 0
+        stopCapturing()
+        placePointer(at: edge, along: CGFloat(edge == .left || edge == .right ? releaseY : releaseX))
+        edgeTrigger.disarmUntilPointerLeavesEdge()
+    }
+    
+    /// Warps the pointer just inside `edge` of the main display, `along` points from its top/left
+    private func placePointer(at edge: ScreenEdge, along: CGFloat) {
+        let bounds = CGDisplayBounds(CGMainDisplayID())  // global coordinates, origin top-left
+        let inset: CGFloat = 2
+        let point: CGPoint
+        switch edge {
+        case .left:
+            point = CGPoint(x: bounds.minX + inset, y: bounds.minY + min(max(along, 0), bounds.height - 1))
+        case .right:
+            point = CGPoint(x: bounds.maxX - 1 - inset, y: bounds.minY + min(max(along, 0), bounds.height - 1))
+        case .top:
+            point = CGPoint(x: bounds.minX + min(max(along, 0), bounds.width - 1), y: bounds.minY + inset)
+        case .bottom:
+            point = CGPoint(x: bounds.minX + min(max(along, 0), bounds.width - 1), y: bounds.maxY - 1 - inset)
+        }
+        CGWarpMouseCursorPosition(point)
+    }
+    
+    
+    // MARK: Capturing
+    
+    /// Starts capturing for `device`. Ignored (returns false) while a capture is already running, so the
+    /// menu action and the screen edge can't start overlapping sessions.
+    @discardableResult
+    func startCapturing(for device: Device, mode: CaptureMode) -> Bool {
+        guard !isCapturing, device.pairingStatus == .Paired else { return false }
+        
+        guard AccessibilityPermission.requestIfNeeded(
+            feature: "Control Device",
+            purpose: "Soduto sends this Mac's keyboard and mouse input to \(device.name). It needs permission to capture that input."
+        ) else { return false }
         
         Logger.services.info("Starting input capture for device: \(device.name, privacy: .public)")
         targetDevice = device
+        captureMode = mode
         isCapturing = true
         isDragging = false
+        optionKeyPressed = false
+        edgeTrigger.stop()
         
+        // Without the tap nothing is forwarded and Option+Escape can't be caught, so never hide the cursor then
+        guard setupEventTap() else {
+            isCapturing = false
+            captureMode = nil
+            targetDevice = nil
+            AccessibilityPermission.showStaleGrantAlert(feature: "Control Device")
+            updateEdgeTrigger()
+            return false
+        }
         setupEscapeMonitor()
-        setupEventTap()
-        hideCursorAndCenterOnScreen()
+        takeFocus()
+        detachAndHideCursor()
+        pauseSystemShortcuts()
+        showOverlay(for: device, mode: mode)
+        return true
     }
     
     func stopCapturing() {
@@ -181,55 +335,207 @@ public class RemoteControlService: OutgoingService, ObservableObject {
             isDragging = false
         }
         targetDevice = nil
+        captureMode = nil
         
         removeEventTap()
         removeEscapeMonitor()
-        showCursorAndRestorePosition()
+        if areSystemShortcutsPaused {
+            WindowServerPrivate.setSystemShortcutsEnabled(true)
+            areSystemShortcutsPaused = false
+        }
+        reattachAndShowCursor()
+        returnFocus()
+        overlay.hide()
+        
+        // Stopping with ⌥⎋ leaves the pointer wherever it was; at the trigger edge, that must not hand
+        // control straight back (restart the watcher first: starting it re-arms it)
+        updateEdgeTrigger()
+        edgeTrigger.disarmUntilPointerLeavesEdge()
         
         Logger.services.info("Input capture stopped")
+    }
+    
+    private func showOverlay(for device: Device, mode: CaptureMode) {
+        let hint: String
+        switch mode {
+        case .manual:
+            hint = "Press ⌥⎋ to return to this Mac"
+        case .edge(let edge):
+            hint = "Move back past the \(edge.title.lowercased()) edge, or press ⌥⎋"
+        }
+        // KDE Connect Android reports false until a text field has focus with its Remote Keyboard as the
+        // phone's keyboard, unless its accessibility keyboard receiver (newer versions) is on
+        let note = remoteKeyboardStates[device.id] == false
+            ? "To type, turn on KDE Connect’s keyboard receiver on the device, or pick its Remote Keyboard and tap a text field"
+            : nil
+        overlay.show(deviceName: device.name, symbolName: device.type.sfSymbolName, hint: hint, note: note)
     }
     
     
     // MARK: Cursor management
     
-    private func hideCursorAndCenterOnScreen() {
-        originalMouseLocation = NSEvent.mouseLocation
+    /// The cursor stays exactly where it is (mouse deltas still arrive in the tap) and disappears, also
+    /// during drags; no warping back to the centre on every event.
+    ///
+    /// WindowServer undoes both when the active Space or app changes (Mission Control, a notification
+    /// taking focus, an app launching), so they are re-applied on those changes and on a short timer.
+    private func detachAndHideCursor() {
+        // A background app can only hide the cursor with this connection property set
+        WindowServerPrivate.allowCursorHidingInBackground()
+        CGAssociateMouseAndMouseCursorPosition(0)
+        hideCursor()
         
-        let blankImage = NSImage(size: NSSize(width: 1, height: 1))
-        invisibleCursor = NSCursor(image: blankImage, hotSpot: .zero)
-        NSCursor.hide()
-        invisibleCursor?.push()
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.reassertCursorCapture(force: false)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        cursorGuardTimer = timer
         
-        if let screen = NSScreen.main {
-            CGWarpMouseCursorPosition(CGPoint(x: screen.frame.midX, y: screen.frame.midY))
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.reassertCursorCapture(force: true)
+        })
+        workspaceObservers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self, self.isCapturing else { return }
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+                // Now active: shortcuts can actually be paused and the cursor hidden
+                self.pauseSystemShortcuts()
+                self.reassertCursorCapture(force: true)
+            } else {
+                // Something else took focus mid-session (an app launching, a dialog): take it back
+                guard Date().timeIntervalSince(self.lastFocusReclaim) > 1 else { return }
+                self.lastFocusReclaim = Date()
+                Logger.services.notice("Input capture: \(app?.localizedName ?? "another app", privacy: .public) became active; taking focus back")
+                self.activateSoduto()
+            }
+        })
+    }
+    
+    // MARK: Focus and system shortcuts
+    
+    private func takeFocus() {
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousActiveApp = front
+        }
+        showShield()
+        activateSoduto()
+    }
+    
+    /// `NSApp.activate` alone is only a request that macOS 14+ refuses to a background app, so also
+    /// bring the shield window's process to the front directly
+    private func activateSoduto() {
+        let broughtToFront = shieldWindow.map { WindowServerPrivate.bringToFront(windowNumber: $0.windowNumber) } ?? false
+        shieldWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        Logger.services.notice("Input capture: brought to front=\(broughtToFront, privacy: .public)")
+    }
+    
+    private func returnFocus() {
+        shieldWindow?.orderOut(nil)
+        shieldWindow = nil
+        if let app = previousActiveApp, !app.isTerminated {
+            app.activate(options: [])
+        }
+        previousActiveApp = nil
+    }
+    
+    private final class ShieldWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var canBecomeMain: Bool { false }
+    }
+    
+    /// Covers the screen the cursor rests on with an invisible Soduto window for the session, so that:
+    /// - Soduto's is the window under the pointer, which mouse utilities (OpenLogi, Logi Options+) use
+    ///   to pick per-app button settings: a Soduto profile there decides what extra buttons do while
+    ///   controlling a device (their actions, such as Mission Control, bypass any event tap)
+    /// - Soduto has a key window, which makes macOS more willing to activate it
+    /// - a click can never land on a Mac app, even if the event tap briefly lets one through
+    private func showShield() {
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return }
+        let window = ShieldWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.title = "Soduto Input Capture"
+        window.level = .statusBar  // the control banner, ordered in later at the same level, stays above
+        window.isOpaque = false
+        // Practically invisible, but not fully transparent: WindowServer passes clicks through and
+        // hit-tests past pixels with zero alpha
+        window.backgroundColor = NSColor.black.withAlphaComponent(0.01)
+        window.hasShadow = false
+        window.ignoresMouseEvents = false
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        window.setFrame(screen.frame, display: false)
+        window.makeKeyAndOrderFront(nil)
+        shieldWindow = window
+    }
+    
+    private func pauseSystemShortcuts() {
+        let paused = WindowServerPrivate.setSystemShortcutsEnabled(false)
+        areSystemShortcutsPaused = areSystemShortcutsPaused || paused
+        Logger.services.notice("Input capture: active=\(NSApp.isActive, privacy: .public) shortcutsPaused=\(paused, privacy: .public) cursorVisible=\(String(describing: WindowServerPrivate.isCursorVisible), privacy: .public)")
+    }
+    
+    /// `force`: hide again even when visibility can't be read (after a Space or app change)
+    private func reassertCursorCapture(force: Bool) {
+        guard isCapturing else { return }
+        CGAssociateMouseAndMouseCursorPosition(0)
+        // (capped, in case visibility reads wrong and every tick would hide once more)
+        if WindowServerPrivate.isCursorVisible ?? force, cursorHideCount < 32 {
+            WindowServerPrivate.allowCursorHidingInBackground()
+            hideCursor()
         }
     }
     
-    private func showCursorAndRestorePosition() {
-        if invisibleCursor != nil {
-            invisibleCursor?.pop()
-            invisibleCursor = nil
+    private func hideCursor() {
+        if CGDisplayHideCursor(CGMainDisplayID()) == .success {
+            cursorHideCount += 1
+        }
+        // The AppKit route, which works whenever Soduto is the active app
+        if NSApp.isActive {
+            NSCursor.hide()
+            appCursorHideCount += 1
+        }
+    }
+    
+    private func reattachAndShowCursor() {
+        cursorGuardTimer?.invalidate()
+        cursorGuardTimer = nil
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.forEach(center.removeObserver)
+        workspaceObservers.removeAll()
+        
+        CGAssociateMouseAndMouseCursorPosition(1)
+        // Showing more often than WindowServer still counts is harmless; showing too rarely isn't
+        for _ in 0..<cursorHideCount {
+            CGDisplayShowCursor(CGMainDisplayID())
+        }
+        cursorHideCount = 0
+        for _ in 0..<appCursorHideCount {
             NSCursor.unhide()
         }
-        if let pos = originalMouseLocation {
-            CGWarpMouseCursorPosition(CGPoint(x: pos.x, y: pos.y))
-            originalMouseLocation = nil
-        }
+        appCursorHideCount = 0
     }
     
     
     // MARK: Event tap
     
-    private func setupEventTap() {
-        let eventMask: CGEventMask = [
+    /// Returns false when the tap can't be created (usually missing or stale Accessibility permission).
+    private func setupEventTap() -> Bool {
+        var eventMask: CGEventMask = [
             CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
             .rightMouseDown, .rightMouseUp, .rightMouseDragged,
             .otherMouseDown, .otherMouseUp, .otherMouseDragged,
             .scrollWheel, .keyDown, .keyUp, .flagsChanged
         ].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+        for rawType in Self.gestureEventTypes {
+            eventMask |= CGEventMask(1) << CGEventMask(rawType)
+        }
         
+        // HID level: ahead of WindowServer's shortcut handling and cursor movement (see the type comment)
         guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
+            tap: .cghidEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
             eventsOfInterest: eventMask,
@@ -237,7 +543,7 @@ public class RemoteControlService: OutgoingService, ObservableObject {
             userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
         ) else {
             Logger.services.error("Failed to create CGEvent tap for remote control")
-            return
+            return false
         }
         
         eventTap = tap
@@ -246,6 +552,7 @@ public class RemoteControlService: OutgoingService, ObservableObject {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
         }
         CGEvent.tapEnable(tap: tap, enable: true)
+        return true
     }
     
     private func removeEventTap() {
@@ -276,6 +583,7 @@ public class RemoteControlService: OutgoingService, ObservableObject {
                 return nil
             }
             return nil
+
         }
     }
     
@@ -337,6 +645,7 @@ public class RemoteControlService: OutgoingService, ObservableObject {
         if alt     { body["alt"]   = true as NSNumber }
         if command { body["super"] = true as NSNumber }
         device.send(DataPacket(type: DataPacket.mousePadRequestPacketType, body: body))
+        Logger.services.debug("Remote control: sent key (\(key.count, privacy: .public) chars, ctrl=\(ctrl, privacy: .public)) to \(device.name, privacy: .public)")
     }
     
     func sendSpecialKey(_ keyCode: Int, shift: Bool, ctrl: Bool, alt: Bool, command: Bool = false, to device: Device) {
@@ -354,14 +663,15 @@ public class RemoteControlService: OutgoingService, ObservableObject {
     func sendHome(to device: Device)    { sendMiddleClick(to: device); flash(.home) }
     func sendRecents(to device: Device) { sendDoubleClick(to: device); flash(.recents) }
     
-    // Discrete long press (longclick field): opens Android contextual menu. Soduto exclusive implementation, so other clients ignore it.
+    // Discrete long press (longclick field): opens the Android contextual menu.
+    // Soduto for Android extension; other clients ignore it.
     func sendLongTap(to device: Device) {
         device.send(DataPacket(type: DataPacket.mousePadRequestPacketType, body: [
             "longclick": true as NSNumber
         ]))
     }
     
-    // Extended navigation: action field (power, volume) handled by Soduto (Android) only.
+    // Extended navigation: `action` field (power, volume), handled by Soduto for Android only.
     func sendPower(to device: Device) {
         device.send(DataPacket(type: DataPacket.mousePadRequestPacketType, body: ["action": "power" as NSString]))
         flash(.power)
@@ -409,13 +719,22 @@ public class RemoteControlService: OutgoingService, ObservableObject {
     private let eventTapCallback: CGEventTapCallBack = { proxy, type, event, refcon in
         guard let refcon else { return Unmanaged.passUnretained(event) }
         let service = Unmanaged<RemoteControlService>.fromOpaque(refcon).takeUnretainedValue()
+        
+        // macOS disables a tap whose callback was too slow, or on secure input; turn it straight back on
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if service.isCapturing, let tap = service.eventTap {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        
         guard service.isCapturing, let device = service.targetDevice else {
             return Unmanaged.passUnretained(event)
         }
         
-        // Re-enable tap if macOS auto-disabled it (slow callbacks).
-        if let tap = service.eventTap {
-            CGEvent.tapEnable(tap: tap, enable: true)
+        // Trackpad gestures (Mission Control, Spaces, Launchpad pinch, Look Up…) must not act on the Mac
+        if RemoteControlService.gestureEventTypes.contains(type.rawValue) {
+            return nil
         }
         
         let eventType = CGEventType(rawValue: type.rawValue) ?? .null
@@ -426,11 +745,9 @@ public class RemoteControlService: OutgoingService, ObservableObject {
         case .mouseMoved:
             let dx = event.getDoubleValueField(.mouseEventDeltaX)
             let dy = event.getDoubleValueField(.mouseEventDeltaY)
+            // The cursor is detached from the mouse while capturing, so it doesn't move; only the deltas matter
             if abs(dx) > 0.5 || abs(dy) > 0.5 {
                 service.sendMouseMove(dx: CGFloat(dx), dy: CGFloat(dy), to: device)
-            }
-            if let screen = NSScreen.main {
-                CGWarpMouseCursorPosition(CGPoint(x: screen.frame.midX, y: screen.frame.midY))
             }
             return nil
             
@@ -497,9 +814,9 @@ public class RemoteControlService: OutgoingService, ObservableObject {
             }
             return nil
             
-        // MARK: Scroll / swipe (lock mode)
+        // MARK: Scroll / swipe
         case .scrollWheel:
-            // Use NSEvent's scrollingDeltaX/Y (pixel values) — same source as windowed mode.
+            // Use NSEvent's scrollingDeltaX/Y (pixel values).
             // CGEvent's scrollWheelEventDeltaAxis fields return integer line counts which are
             // often 0 on modern trackpads that use precise pixel scrolling.
             guard let nsEvent = NSEvent(cgEvent: event) else { return nil }
@@ -511,7 +828,7 @@ public class RemoteControlService: OutgoingService, ObservableObject {
                 service.sendScroll(dx: dx, dy: dy, to: device)
             }
             
-            // Swipe detection using the same phase + threshold logic as TrackpadNSView
+            // Quick two-finger flick → touch-drag swipe on the device
             switch nsEvent.phase {
             case .began:
                 service.lockScrollAccumDx = dx
@@ -552,25 +869,18 @@ public class RemoteControlService: OutgoingService, ObservableObject {
                 let ctrl  = flags.contains(.maskControl)
                 let noAlt = !flags.contains(.maskAlternate)
                 
-                // Android shortcuts: intercepted in the tap so they work even in lock mode.
-                // Consume them so they don't also appear as forwarded key packets.
+                // Android navigation shortcuts. Consume them so they don't also appear as forwarded key packets.
                 if cmd && noAlt && !ctrl, let device = service.targetDevice {
                     switch (keyCode, shift) {
                     case (33, false): DispatchQueue.main.async { service.sendBack(to: device) };       return nil  // Cmd+[       → Back
                     case ( 4,  true): DispatchQueue.main.async { service.sendHome(to: device) };       return nil  // Cmd+Shift+H → Home
                     case (15,  true): DispatchQueue.main.async { service.sendRecents(to: device) };    return nil  // Cmd+Shift+R → Recents
-                    case (126, true): DispatchQueue.main.async { service.sendVolumeUp(to: device) };   return nil  // Cmd+Shift+↑ → Vol+
-                    case (125, true): DispatchQueue.main.async { service.sendVolumeDown(to: device) }; return nil  // Cmd+Shift+↓ → Vol−
-                    case (37,  true): DispatchQueue.main.async { service.sendPower(to: device) };      return nil  // Cmd+Shift+L → Power
+                    // Volume and Power are Soduto for Android extensions; on other phones these keys are forwarded as usual.
+                    case (126, true) where device.isAndroidCompanion: DispatchQueue.main.async { service.sendVolumeUp(to: device) };   return nil  // Cmd+Shift+↑ → Vol+
+                    case (125, true) where device.isAndroidCompanion: DispatchQueue.main.async { service.sendVolumeDown(to: device) }; return nil  // Cmd+Shift+↓ → Vol−
+                    case (37,  true) where device.isAndroidCompanion: DispatchQueue.main.async { service.sendPower(to: device) };      return nil  // Cmd+Shift+L → Power
                     default: break
                     }
-                }
-                
-                // Mac window shortcuts: pass through so panel responds even while locked.
-                // Desktop lock mode: these fall through to key-send (forwarded to device).
-                if cmd && noAlt {
-                    if keyCode == 13 && !ctrl  { return Unmanaged.passUnretained(event) }  // Cmd+W → close
-                    if keyCode == 3  &&  ctrl  { return Unmanaged.passUnretained(event) }  // Cmd+Ctrl+F → fullscreen
                 }
             }
             
@@ -582,17 +892,25 @@ public class RemoteControlService: OutgoingService, ObservableObject {
             if let specialKey = kdeSpecialKey(for: keyCode) {
                 service.sendSpecialKey(specialKey, shift: shift, ctrl: ctrl, alt: alt, command: command, to: device)
             } else {
-                // Vanilla Android: spoon-feed event.characters. Other targets: base glyph + modifiers.
+                // KDE Connect Android: spoon-feed event.characters. Other targets: base glyph + modifiers.
+                // With Control held, `characters` is an ASCII control character (Ctrl+C → "\u{3}"), which
+                // KDE Connect Android's keyboard receiver can't match against its Ctrl+C/V/X/A handling,
+                // so send the plain key instead (`charactersIgnoringModifiers` only keeps Shift's effect).
                 let key: String
                 if service.isVanillaAndroid {
-                    if let nsEvent = NSEvent(cgEvent: event) {
-                        key = nsEvent.characters ?? ""
-                    } else { key = "" }
+                    let fromEvent = NSEvent(cgEvent: event).flatMap { ctrl ? $0.charactersIgnoringModifiers : $0.characters }
+                    // Translate with the current layout ourselves if the HID-level event carries no text
+                    key = (fromEvent?.isEmpty == false ? fromEvent : nil)
+                        ?? translatedCharacters(for: keyCode, shift: shift, option: alt && !ctrl,
+                                                capsLock: flags.contains(.maskAlphaShift))
+                        ?? ""
                 } else {
                     key = rawBaseCharacter(for: keyCode) ?? ""
                 }
                 if !key.isEmpty {
                     service.sendKey(key, shift: shift, ctrl: ctrl, alt: alt, command: command, to: device)
+                } else {
+                    Logger.services.notice("Remote control: key \(keyCode, privacy: .public) produced no text; not sent")
                 }
             }
             return nil
@@ -623,6 +941,10 @@ public enum RemoteControlNavHighlight: Equatable {
 fileprivate extension DataPacket {
     static let mousePadRequestPacketType = "kdeconnect.mousepad.request"
     static let mousePadKeyboardStatePacketType = "kdeconnect.mousepad.keyboardstate"
+    /// Device → Mac: its pointer left through the entry edge (`releaseDeltax` / `releaseDeltay`)
+    static let shareInputDevicesPacketType = "kdeconnect.shareinputdevices"
+    /// Mac → device: the pointer crossed the screen edge (`exitEdge`, `deltax`, `deltay`)
+    static let shareInputDevicesRequestPacketType = "kdeconnect.shareinputdevices.request"
     
     var isMousePadKeyboardStatePacket: Bool { type == DataPacket.mousePadKeyboardStatePacketType }
 }
