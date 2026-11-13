@@ -16,7 +16,11 @@ final class DeviceDashboardWindowController: NSWindowController, NSWindowDelegat
     private var titleCancellable: AnyCancellable?
     private var localKeyMonitor: Any?
     
+    /// Smallest content size at which the sidebar and the player controls fit without crowding.
+    private static let minimumContentSize = NSSize(width: 680, height: 460)
+    
     init(deviceDataSource: DeviceDataSource,
+         deviceManager: DeviceManager?,
          mediaPlayerService: MediaPlayerService?,
          systemVolumeService: SystemVolumeService?,
          batteryService: BatteryService?,
@@ -24,6 +28,7 @@ final class DeviceDashboardWindowController: NSWindowController, NSWindowDelegat
          lockService: LockService?) {
         let model = DeviceDashboardModel(
             deviceDataSource: deviceDataSource,
+            deviceManager: deviceManager,
             mediaPlayerService: mediaPlayerService,
             systemVolumeService: systemVolumeService,
             batteryService: batteryService,
@@ -38,16 +43,24 @@ final class DeviceDashboardWindowController: NSWindowController, NSWindowDelegat
             backing: .buffered,
             defer: false
         )
-        window.title = "No Devices"
-        window.minSize = NSSize(width: 560, height: 360)
+        window.title = "Dashboard"
+        // An (empty) toolbar gives SwiftUI's `.toolbar` items (Refresh, More) a place in the title bar
+        let toolbar = NSToolbar(identifier: NSToolbar.Identifier("DeviceDashboardToolbar"))
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
         window.setFrameAutosaveName("DeviceDashboard")
         window.center()
         
         super.init(window: window)
         window.delegate = self
         
+        // The hosting controller drives the window's minimum size from the SwiftUI content (overriding
+        // `window.minSize`), so the minimum is set on the content and mirrored to the window.
         let rootView = DeviceDashboardView(model: model)
+            .frame(minWidth: Self.minimumContentSize.width, minHeight: Self.minimumContentSize.height)
         window.contentViewController = NSHostingController(rootView: rootView)
+        window.contentMinSize = Self.minimumContentSize
         
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.window,
@@ -58,13 +71,15 @@ final class DeviceDashboardWindowController: NSWindowController, NSWindowDelegat
         }
         
         titleCancellable = model.$selectedDeviceId
-            .combineLatest(model.$devices)
+            .combineLatest(model.$devices, model.$nearbyDevices)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] (selectedId, devices) in
+            .sink { [weak self] (selectedId, devices, nearby) in
                 if let id = selectedId, let device = devices.first(where: { $0.id == id }) {
                     self?.window?.title = device.device.name
+                } else if let id = selectedId, let device = nearby.first(where: { $0.id == id }) {
+                    self?.window?.title = device.name
                 } else {
-                    self?.window?.title = "No Devices"
+                    self?.window?.title = "Dashboard"
                 }
             }
     }

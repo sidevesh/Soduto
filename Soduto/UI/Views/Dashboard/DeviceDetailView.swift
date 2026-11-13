@@ -26,10 +26,12 @@ struct DeviceDetailView: View {
                 
                 MediaPlayerSectionView(device: device, model: model)
                 
-                Divider()
-                    .padding(.horizontal, 20)
-                
-                SystemVolumeSectionView(device: device, model: model)
+                if device.offersDeviceVolume {
+                    Divider()
+                        .padding(.horizontal, 20)
+                    
+                    SystemVolumeSectionView(device: device, model: model)
+                }
             }
         }
         .id(device.id)
