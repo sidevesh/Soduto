@@ -21,6 +21,7 @@
   - [Quality of Life](#quality-of-life)
   - [Beyond the Protocol](#beyond-the-protocol)
 - [Building](#building)
+  - [CI builds (GitHub Actions)](#ci-builds-github-actions)
 - [Debugging](#debugging)
 - [Verifying Downloads](#verifying-downloads)
   - [Signing Identity](#-signing-identity)
@@ -197,6 +198,23 @@ Soduto implements the following KDE Connect plugin features (compatible with any
 
 > [!IMPORTANT]
 > **Do not** set the Team in Signing & Capabilities, that would write your Team ID into `project.pbxproj`, dirtying the project file with personal development team identifiers. The `LocalConfig.xcconfig` approach keeps `project.pbxproj` clean for everyone.
+
+### CI builds (GitHub Actions)
+
+The [`Build DMG`](.github/workflows/build-dmg.yml) workflow builds an installable `.dmg` on a GitHub-hosted Mac (Xcode 26) for every push, pull request and `v*` tag, and on demand from the repository's **Actions** tab (**Build DMG → Run workflow**). On a fork, enable workflows once in the Actions tab first.
+
+- Each run builds two DMGs: `…-apple-silicon.dmg` for M-series Macs and `…-intel.dmg` for Intel Macs (no universal build). Download the one for your Mac from the run's **Artifacts** section (GitHub delivers it zipped). For a `v*` tag both are also attached to a pre-release.
+- The app is **signed ad hoc** (no Apple Developer certificate in CI) and not notarized. After dragging it to Applications, clear the quarantine flag once:
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/Soduto.app
+  ```
+  or open it and use `System Settings → Privacy & Security → Open Anyway`.
+- **Sign with your Apple Development certificate (recommended):** export it from Keychain Access as a .p12 (create one first in Xcode › Settings › Accounts › Manage Certificates if needed; a free Apple ID works) and run `scripts/store-signing-certificate.sh certificate.p12`. It stores `SODUTO_SIGNING_P12`, `SODUTO_SIGNING_PASSWORD` and `SODUTO_TEAM_ID` (with the GitHub CLI; otherwise it prints them). Builds are then signed by your team like a local Xcode build: **Soduto Share** works (its App Group carries your Team ID, which macOS only grants to apps signed by that team), and macOS keeps Soduto's **Accessibility** permission and keychain access across builds. Grant Accessibility once after the first build signed this way (remove the old Soduto entry first).
+- Alternatively, `scripts/create-signing-certificate.sh` creates a self-signed certificate. It keeps permissions across builds too, but carries no Team ID, so Soduto Share can't reach the app.
+- Without those secrets each build is signed ad hoc and macOS treats it as a different app: after installing a new build, re-grant Accessibility by removing Soduto from the list and adding it again (or `tccutil reset Accessibility com.soduto.Soduto`), and expect a keychain prompt for Soduto's pairing identity (choose **Always Allow**).
+- The default bundle identifier `com.soduto.Soduto` replaces an existing Soduto install and keeps its pairings; a different one can be entered when running the workflow manually.
+- Without `SODUTO_TEAM_ID` (and a matching certificate) the App Group has no team prefix, so Soduto Share can't hand files to the app; drag-and-drop to the menu bar icon and **Send Files** still work.
+- Automatic Sparkle update checks are turned off in CI builds, because the feed in `Info.plist` belongs to the upstream fork and would offer to replace this build with its release.
 
 ---
 ## Debugging
