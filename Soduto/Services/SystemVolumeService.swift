@@ -102,7 +102,7 @@ public class SystemVolumeService: BidirectionalService, ObservableObject {
         return caps
     }
     
-    public func handleDataPacket(_ dataPacket: DataPacket, fromDevice device: Device, onConnection connection: Connection) -> Bool {
+    public func handleDataPacket(_ dataPacket: DataPacket, fromDevice device: Device, onLink link: DeviceLink) -> Bool {
         do {
             switch dataPacket.type {
             case DataPacket.systemVolumePacketType:
