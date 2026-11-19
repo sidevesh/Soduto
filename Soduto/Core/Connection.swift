@@ -28,7 +28,11 @@ public protocol ConnectionConfiguration: HostConfiguration {
 ///
 /// This class manages a TCP connection with TLS using SwiftNIO. It supports
 /// STARTTLS with role reversal as required by KDE Connect protocol.
-public class Connection: NSObject, DeviceLink, PairingHandlerDelegate, UploadTaskDelegate {
+///
+/// Threading: the channel lives on a SwiftNIO event loop; packets read there are handed to the delegates
+/// on the main thread (`DispatchQueue.main.async`). The send queue (`packetsSending`) is guarded by
+/// `packetsSendingLock`.
+public class Connection: NSObject, DeviceLink, PairingHandlerDelegate, UploadTaskDelegate, @unchecked Sendable {
     
     // MARK: Types
     
@@ -1081,10 +1085,11 @@ public class Connection: NSObject, DeviceLink, PairingHandlerDelegate, UploadTas
         
         Logger.network.debug("Sending payload packet type: \(packet.type, privacy: .public) with payload on port \(uploadTask.payloadInfo["port"] as? UInt16 ?? 0, privacy: .public)")
         
+        let packetTag = Int(payloadPacket.id)
         self.channel!.writeAndFlush(data).whenComplete { [weak self] result in
             switch result {
             case .success:
-                self?.handleWriteComplete(tag: Int(payloadPacket.id))
+                self?.handleWriteComplete(tag: packetTag)
             case .failure(let error):
                 Logger.network.error("Failed to write payload packet: \(error, privacy: .public)")
                 uploadTask.close()
@@ -1095,6 +1100,8 @@ public class Connection: NSObject, DeviceLink, PairingHandlerDelegate, UploadTas
     }
     
     private func finalizeSending(packet: DataPacket, completionHandler: SendingCompletionHandler?, packetSent: Bool, payloadSent: Bool) {
+        // Completion handlers are only ever called on the main thread
+        nonisolated(unsafe) let completionHandler = completionHandler
         DispatchQueue.main.async { [weak self] in
             completionHandler?(packetSent, payloadSent)
             if packetSent, let self = self {
