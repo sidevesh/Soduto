@@ -22,12 +22,14 @@ final class DeviceDashboardWindowController: NSWindowController, NSWindowDelegat
     init(deviceDataSource: DeviceDataSource,
          deviceManager: DeviceManager?,
          mediaPlayerService: MediaPlayerService?,
+         systemVolumeService: SystemVolumeService?,
          batteryService: BatteryService?,
          connectivityReportService: ConnectivityReportService?) {
         let model = DeviceDashboardModel(
             deviceDataSource: deviceDataSource,
             deviceManager: deviceManager,
             mediaPlayerService: mediaPlayerService,
+            systemVolumeService: systemVolumeService,
             batteryService: batteryService,
             connectivityReportService: connectivityReportService
         )

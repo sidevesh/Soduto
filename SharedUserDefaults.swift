@@ -224,7 +224,7 @@ enum AppDefaultsStore {
                 static let base = "\(Services.base).sms"
             }
             
-            enum SystemVolume: ServiceOutgoingToggle {
+            enum SystemVolume: ServiceToggle {
                 static let base = "\(Services.base).systemvolume"
             }
         }
