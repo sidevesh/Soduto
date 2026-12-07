@@ -121,6 +121,7 @@ public class StatusBarMenuController: NSObject, NSWindowDelegate, NSMenuDelegate
                 deviceDataSource: deviceDataSource,
                 deviceManager: AppDelegate.shared().deviceManager,
                 mediaPlayerService: serviceManager.service(ofType: MediaPlayerService.self),
+                systemVolumeService: serviceManager.service(ofType: SystemVolumeService.self),
                 batteryService: serviceManager.service(ofType: BatteryService.self),
                 connectivityReportService: serviceManager.service(ofType: ConnectivityReportService.self)
             )
