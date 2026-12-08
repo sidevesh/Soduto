@@ -149,6 +149,13 @@ enum AppDefaultsStore {
             /// Set from the "Don't show again" box of the alert that explains other apps acting on the
             /// Mac during a control session; off by default (warn)
             static let suppressInterferenceWarningKey = "\(base).suppressInterferenceWarning"
+            /// What a device's Control Device menu action opens (`ControlDeviceStyle` raw value); the
+            /// screen edge always uses direct control
+            static let controlDeviceStyleKey = "\(base).controlDeviceStyle"
+            
+            static var controlDeviceStyle: ControlDeviceStyle {
+                UserDefaults.standard.string(forKey: controlDeviceStyleKey).flatMap(ControlDeviceStyle.init(rawValue:)) ?? .direct
+            }
             
             static var suppressInterferenceWarning: Bool {
                 get { UserDefaults.standard.bool(forKey: suppressInterferenceWarningKey) }
@@ -276,4 +283,22 @@ typealias ServiceToggle = ServiceIncomingToggle & ServiceOutgoingToggle
 extension UserDefaults {
     /// Reads a Bool preference that defaults to `true` when not yet set
     func serviceBool(_ key: String) -> Bool { object(forKey: key) as? Bool ?? true }
+}
+
+
+/// What Control Device in a device's menu does
+enum ControlDeviceStyle: String, CaseIterable, Identifiable {
+    /// Use this Mac's mouse and keyboard on the device until Option-Escape
+    case direct
+    /// Open the remote control window (trackpad, keyboard and navigation buttons)
+    case window
+    
+    var id: String { rawValue }
+    
+    var title: String {
+        switch self {
+        case .direct: return "Direct Control"
+        case .window: return "Remote Control Window"
+        }
+    }
 }

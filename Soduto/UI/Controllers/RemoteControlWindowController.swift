@@ -172,9 +172,10 @@ class RemoteControlWindowController: NSWindowController, NSWindowDelegate {
                     case (33, true, false): self.service.sendBack(to: device);        return nil  // Cmd+[
                     case ( 4, true,  true): self.service.sendHome(to: device);        return nil  // Cmd+Shift+H
                     case (15, true,  true): self.service.sendRecents(to: device);     return nil  // Cmd+Shift+R
-                    case (126, true,  true): self.service.sendVolumeUp(to: device);   return nil  // Cmd+Shift+↑
-                    case (125, true,  true): self.service.sendVolumeDown(to: device); return nil  // Cmd+Shift+↓
-                    case (37,  true,  true): self.service.sendPower(to: device);      return nil  // Cmd+Shift+L
+                    // Volume and Power are Soduto for Android extensions; other phones get the keys as usual
+                    case (126, true,  true) where device.isAndroidCompanion: self.service.sendVolumeUp(to: device);   return nil  // Cmd+Shift+↑
+                    case (125, true,  true) where device.isAndroidCompanion: self.service.sendVolumeDown(to: device); return nil  // Cmd+Shift+↓
+                    case (37,  true,  true) where device.isAndroidCompanion: self.service.sendPower(to: device);      return nil  // Cmd+Shift+L
                     default: break
                     }
                 }
