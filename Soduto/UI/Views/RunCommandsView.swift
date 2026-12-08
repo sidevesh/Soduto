@@ -157,24 +157,7 @@ struct RunCommandsView: View {
     @State private var commandPendingDelete: RunCommandService.Command?
     
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-            
-            Group {
-                if viewModel.commands.isEmpty {
-                    emptyState
-                } else {
-                    commandList
-                }
-            }
-            
-            if viewModel.isSheet {
-                Divider()
-                footerBar
-            }
-        }
-        .frame(minWidth: 480, minHeight: 320)
+        content
         .sheet(isPresented: $showingAddSheet) {
             CommandEditView(
                 title: "New Command",
@@ -224,6 +207,64 @@ struct RunCommandsView: View {
         } message: { _ in
             Text("This action cannot be undone.")
         }
+    }
+    
+    @ViewBuilder
+    private var content: some View {
+        if viewModel.isSheet {
+            VStack(spacing: 0) {
+                headerBar
+                Divider()
+                
+                Group {
+                    if viewModel.commands.isEmpty {
+                        emptyState
+                    } else {
+                        commandList
+                    }
+                }
+                
+                Divider()
+                footerBar
+            }
+            .frame(minWidth: 480, minHeight: 320)
+        } else {
+            embeddedForm
+        }
+    }
+    
+    /// In a Settings tab the window title already names the pane, so no header of its own: a grouped
+    /// form like the other tabs, with the Add button under the list
+    private var embeddedForm: some View {
+        Form {
+            Section {
+                if viewModel.commands.isEmpty {
+                    Text("No commands yet")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(viewModel.commands) { command in
+                        CommandRow(
+                            command: command,
+                            onEdit: { editingCommand = command },
+                            onDuplicate: { viewModel.duplicate(command) },
+                            onDelete: { commandPendingDelete = command },
+                            onToggleEnabled: { enabled in
+                                viewModel.setEnabled(enabled, for: command)
+                            }
+                        )
+                    }
+                }
+            } footer: {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Connected devices can run these shell commands on this Mac from their Run Command menu.")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Add Command…") { showingAddSheet = true }
+                        .keyboardShortcut("n", modifiers: .command)
+                }
+            }
+        }
+        .formStyle(.grouped)
     }
     
     private var emptyState: some View {
