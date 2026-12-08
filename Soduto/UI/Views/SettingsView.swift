@@ -323,15 +323,18 @@ struct CallsSettingsView: View {
                     statusLabel
                 }
             } footer: {
-                Text("Pair the phone with this Mac in System Settings › Bluetooth, then allow calls for this Mac in the phone’s Bluetooth settings for it. Automatic uses the only paired phone. Calls you answer on the phone stay on the phone.")
+                Text("Pair the phone with this Mac in System Settings › Bluetooth; Soduto then connects to it by itself, so there’s no need to press Connect there (macOS drops that connection again when no app uses it). Once connected, allow calls for this Mac in the phone’s Bluetooth settings for it. Automatic uses the only paired phone, or the one that’s connected. Calls you answer on the phone stay on the phone.")
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 360)
-        .onAppear {
-            phones = CallManager.pairedPhones().map { Phone(id: $0.address, name: $0.name) }
-        }
+        .frame(width: 520, height: 420)
+        .onAppear(perform: reloadPhones)
+        .onChange(of: manager.connectionStatus) { _, _ in reloadPhones() }
+    }
+
+    private func reloadPhones() {
+        phones = CallManager.pairedPhones().map { Phone(id: $0.address, name: $0.name) }
     }
 
     @ViewBuilder
@@ -340,7 +343,16 @@ struct CallsSettingsView: View {
         case .off:
             Text("Off").foregroundStyle(.secondary)
         case .noPhone:
-            Label("No paired phone", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Label("No phone paired with this Mac", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .severalPhones:
+            Label("Choose the phone above", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .bluetoothNotAllowed:
+            HStack {
+                Label("Bluetooth not allowed", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Button("Open System Settings") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")!)
+                }
+            }
         case .connecting(let name):
             Text("Connecting to \(name)…").foregroundStyle(.secondary)
         case .connected(let name):

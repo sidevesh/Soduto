@@ -33,7 +33,7 @@
 	<key>NSPrincipalClass</key>
 	<string>Soduto.StatusBarApplication</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Soduto connects to your phone over Bluetooth when “Connect over Bluetooth” is on in Settings.</string>
+	<string>Soduto connects to your phone over Bluetooth when “Connect over Bluetooth” or “Take Calls on This Mac” is on in Settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Soduto uses the microphone for phone calls you take on this Mac.</string>
 	<key>NSContactsUsageDescription</key>

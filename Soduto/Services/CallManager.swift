@@ -7,6 +7,7 @@
 
 import AppKit
 import CoreAudio
+import CoreBluetooth
 import IOBluetooth
 import os
 
@@ -44,6 +45,10 @@ final class CallManager: ObservableObject {
     enum ConnectionStatus: Equatable {
         case off
         case noPhone
+        /// Several paired phones and none chosen in Settings (or connected right now)
+        case severalPhones
+        /// macOS hasn't given Soduto Bluetooth access, so no paired device is visible
+        case bluetoothNotAllowed
         case connecting(String)
         case connected(String)
         case disconnected(String)
@@ -64,6 +69,8 @@ final class CallManager: ObservableObject {
     private let ringer = Ringer()
     private let microphone = MicrophoneMute()
     private var reconnectTimer: Timer?
+    private var phoneSearchTimer: Timer?
+    private let connectWatcher = BluetoothConnectWatcher()
     private var defaultsObserver: NSObjectProtocol?
     private var runningAddress: String?
 
@@ -77,6 +84,11 @@ final class CallManager: ObservableObject {
 
     /// Starts or stops according to Settings › Calls; call once at launch
     func activate() {
+        // A phone connecting at the Bluetooth level (in range again, or Connect in System Settings) is the
+        // moment to start hands-free: macOS drops a link to a phone that no profile uses within seconds
+        connectWatcher.onConnect = { [weak self] address in
+            MainActor.assumeIsolated { self?.phoneDidConnect(address: address) }
+        }
         update()
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
@@ -85,12 +97,45 @@ final class CallManager: ObservableObject {
 
     // MARK: Settings
 
-    /// Paired Bluetooth devices that are phones (for the picker in Settings)
+    /// Hands-Free Audio Gateway, the HFP role a phone offers
+    nonisolated private static var audioGatewayUUID: IOBluetoothSDPUUID { IOBluetoothSDPUUID(uuid16: BluetoothSDPUUID16(kBluetoothSDPUUID16ServiceClassHandsFreeAudioGateway.rawValue)) }
+    
+    /// Paired Bluetooth devices that can take the hands-free role (for the picker in Settings): phones by
+    /// device class, and anything whose cached service records offer a hands-free audio gateway, since
+    /// some phones report no class until macOS has seen them recently
     nonisolated static func pairedPhones() -> [(address: String, name: String)] {
         let devices = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         return devices
-            .filter { $0.deviceClassMajor == BluetoothDeviceClassMajor(kBluetoothDeviceClassMajorPhone) }
+            .filter { device in
+                device.deviceClassMajor == BluetoothDeviceClassMajor(kBluetoothDeviceClassMajorPhone)
+                    || device.getServiceRecord(for: audioGatewayUUID) != nil
+            }
             .compactMap { device in device.addressString.map { ($0, device.name ?? $0) } }
+    }
+    
+    nonisolated private static var isBluetoothDenied: Bool {
+        CBManager.authorization == .denied || CBManager.authorization == .restricted
+    }
+    
+    /// The phone to use when Settings says Automatic: the only one, else the one connected right now,
+    /// else the one named like a phone paired in KDE Connect
+    private func automaticPhone(among phones: [(address: String, name: String)]) -> String? {
+        if phones.count == 1 { return phones[0].address }
+        let connected = phones.filter { IOBluetoothDevice(addressString: $0.address)?.isConnected() == true }
+        if connected.count == 1 { return connected[0].address }
+        let kdeNames = Set(AppDelegate.shared().deviceManager.pairedDevices
+            .filter { $0.type == .Phone }.map { $0.name.lowercased() })
+        let named = phones.filter { kdeNames.contains($0.name.lowercased()) }
+        return named.count == 1 ? named[0].address : nil
+    }
+    
+    private func phoneDidConnect(address: String) {
+        guard AppDefaultsStore.Preferences.Calls.isEnabled else { return }
+        if address == runningAddress {
+            if !isHandlingCalls { engine.start(address: address) }
+        } else if runningAddress == nil {
+            update()
+        }
     }
 
     private func update() {
@@ -100,13 +145,23 @@ final class CallManager: ObservableObject {
             connectionStatus = .off
             return
         }
+        // Only once Calls is on: watching Bluetooth asks for Bluetooth access
+        connectWatcher.start()
         let phones = Self.pairedPhones()
-        let address = phones.first(where: { $0.address == prefs.phoneAddress })?.address ?? (phones.count == 1 ? phones[0].address : nil)
+        let address = phones.first(where: { $0.address == prefs.phoneAddress })?.address ?? automaticPhone(among: phones)
         guard let address else {
             stop()
-            connectionStatus = .noPhone
+            connectionStatus = Self.isBluetoothDenied ? .bluetoothNotAllowed : (phones.isEmpty ? .noPhone : .severalPhones)
+            // Look again now and then: the phone may be paired, or come in range, later
+            if phoneSearchTimer == nil {
+                phoneSearchTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.update() }
+                }
+            }
             return
         }
+        phoneSearchTimer?.invalidate()
+        phoneSearchTimer = nil
         guard address != runningAddress else { return }
         stop()
         runningAddress = address
@@ -125,6 +180,10 @@ final class CallManager: ObservableObject {
     private func stop() {
         reconnectTimer?.invalidate()
         reconnectTimer = nil
+        if !AppDefaultsStore.Preferences.Calls.isEnabled {
+            phoneSearchTimer?.invalidate()
+            phoneSearchTimer = nil
+        }
         guard runningAddress != nil else { return }
         runningAddress = nil
         engine.stop()
@@ -300,6 +359,9 @@ final class HandsFreeEngine: NSObject, IOBluetoothHandsFreeDeviceDelegate, @unch
     func start(address: String) {
         BluetoothThread.shared.perform { [self] in
             if handsFree != nil && isConnected { return }
+            // Drop an earlier attempt that never connected before trying again
+            handsFree?.disconnect()
+            handsFree = nil
             guard let device = IOBluetoothDevice(addressString: address) else {
                 Logger.services.error("Calls: no paired Bluetooth device at \(address, privacy: .public)")
                 return
@@ -466,5 +528,26 @@ private final class MicrophoneMute {
         if status != noErr {
             Logger.services.error("Calls: couldn't \(muted ? "mute" : "unmute", privacy: .public) the microphone (\(status, privacy: .public))")
         }
+    }
+}
+
+
+// MARK: - Bluetooth connect notifications
+
+/// Reports every Bluetooth device that connects to this Mac, by address, on the main thread.
+final class BluetoothConnectWatcher: NSObject, @unchecked Sendable {
+
+    var onConnect: (@Sendable (String) -> Void)?
+    private var notification: IOBluetoothUserNotification?
+
+    func start() {
+        guard notification == nil else { return }
+        notification = IOBluetoothDevice.register(forConnectNotifications: self, selector: #selector(deviceConnected(_:device:)))
+    }
+
+    @objc private func deviceConnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        guard let address = device.addressString else { return }
+        let onConnect = self.onConnect
+        DispatchQueue.main.async { onConnect?(address) }
     }
 }
