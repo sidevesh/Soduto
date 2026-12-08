@@ -181,7 +181,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, BrowserWindowControllerDeleg
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(format: NSLocalizedString("Couldn't browse files on %@", comment: "SFTP connection failure title"), deviceName)
-        alert.informativeText = String(format: NSLocalizedString("%@\n\nOn Android 11 and later, KDE Connect needs the “All files access” permission (in its Filesystem Expose plugin settings) to share storage.", comment: "SFTP connection failure message"), error.localizedDescription)
+        // The technical error is in the log; the alert says what happened and what to try
+        alert.informativeText = ConnectionFailure(error).message(deviceName: deviceName)
         alert.runModal()
     }
     
@@ -238,6 +239,50 @@ class AppDelegate: NSObject, NSApplicationDelegate, BrowserWindowControllerDeleg
             }
         default:
             Logger.general.info("Unsupported URL scheme: \(scheme, privacy: .public)")
+        }
+    }
+}
+
+
+// MARK: - Connection failure messages
+
+/// Sorts an SFTP connection error into something a person can act on. Errors come from SwiftNIO and
+/// Citadel, whose types aren't visible here, so they're recognised by type name and description.
+private enum ConnectionFailure {
+    /// Nothing answered: the phone is asleep, on another network, or not sharing files right now
+    case unreachable
+    /// The connection was made but the phone didn't accept the login it handed out
+    case rejected
+    /// Logged in, but the phone wouldn't show its storage (typically Android's All files access)
+    case storageNotShared
+    case other
+
+    init(_ error: Error) {
+        let text = (String(reflecting: type(of: error)) + " " + String(describing: error)).lowercased()
+        func has(_ words: String...) -> Bool { words.contains { text.contains($0) } }
+        if has("nioconnectionerror", "connectionrefused", "connection refused", "connecttimeout", "timedout",
+               "timed out", "hostunreachable", "host is unreachable", "networkunreachable", "network is unreachable",
+               "ioerror", "channelerror", "connectionreset") {
+            self = .unreachable
+        } else if has("authentication", "authfailed", "allauthenticationoptionsfailed", "hostkey", "host key") {
+            self = .rejected
+        } else if has("permission", "denied", "nosuchfile", "no such file", "rooturlinitializationfailed") {
+            self = .storageNotShared
+        } else {
+            self = .other
+        }
+    }
+
+    func message(deviceName: String) -> String {
+        switch self {
+        case .unreachable:
+            return String(format: NSLocalizedString("Soduto couldn't reach %@. Make sure it's unlocked and on the same network as this Mac, then try again.", comment: "SFTP unreachable"), deviceName)
+        case .rejected:
+            return String(format: NSLocalizedString("%@ didn't accept the connection. Try again; if it keeps happening, open KDE Connect on the device and reconnect.", comment: "SFTP login rejected"), deviceName)
+        case .storageNotShared:
+            return String(format: NSLocalizedString("%@ didn't share its storage. On Android 11 and later, KDE Connect needs the “All files access” permission (in its Filesystem Expose plugin settings).", comment: "SFTP storage not shared"), deviceName)
+        case .other:
+            return String(format: NSLocalizedString("Something went wrong while connecting to %@. Try again in a moment.", comment: "SFTP connection failure"), deviceName)
         }
     }
 }
