@@ -204,14 +204,20 @@ public class RemoteControlService: OutgoingService, ObservableObject {
         }
         return [ServiceAction(id: ActionId.startInputCapturing.rawValue,
                               title: "Control Device",
-                              description: "Use this Mac's mouse and keyboard on the device; press ⌥⎋ to stop",
+                              description: AppDefaultsStore.Preferences.Control.controlDeviceStyle == .window
+                                ? "Open a trackpad and keyboard window for the device"
+                                : "Use this Mac's mouse and keyboard on the device; press ⌥⎋ to stop",
                               service: self, device: device)]
     }
     
     public func performAction(_ id: ServiceAction.Id, forDevice device: Device, userInfo: [String: Any]?) {
         switch id {
         case ActionId.startInputCapturing.rawValue:
-            startCapturing(for: device, mode: .manual)
+            if AppDefaultsStore.Preferences.Control.controlDeviceStyle == .window, let openPanel {
+                openPanel(device)
+            } else {
+                startCapturing(for: device, mode: .manual)
+            }
         case ActionId.stopInputCapturing.rawValue:
             stopCapturing()
         default:
@@ -294,10 +300,18 @@ public class RemoteControlService: OutgoingService, ObservableObject {
     
     // MARK: Capturing
     
+    /// Asks for Accessibility access if it's missing (the remote control window's Lock button).
+    func checkAccessibilityForLock() {
+        _ = AccessibilityPermission.requestIfNeeded(
+            feature: "Control Device",
+            purpose: "Locking input sends this Mac's keyboard and mouse input to the device. Soduto needs permission to capture that input."
+        )
+    }
+    
     /// Starts capturing for `device`. Ignored (returns false) while a capture is already running, so the
     /// menu action and the screen edge can't start overlapping sessions.
     @discardableResult
-    func startCapturing(for device: Device, mode: CaptureMode) -> Bool {
+    func startCapturing(for device: Device, mode: CaptureMode = .manual) -> Bool {
         guard !isCapturing, device.pairingStatus == .Paired else { return false }
         
         guard AccessibilityPermission.requestIfNeeded(

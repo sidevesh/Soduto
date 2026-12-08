@@ -173,6 +173,7 @@ struct ControlSettingsView: View {
     @AppStorage(AppDefaultsStore.Preferences.EdgeControl.edgeKey) private var edge = ScreenEdge.right.rawValue
     @AppStorage(AppDefaultsStore.Preferences.EdgeControl.deviceIdKey) private var deviceId = ""
     @AppStorage(AppDefaultsStore.Preferences.Control.suppressInterferenceWarningKey) private var suppressInterferenceWarning = false
+    @AppStorage(AppDefaultsStore.Preferences.Control.controlDeviceStyleKey) private var controlDeviceStyle = ControlDeviceStyle.direct.rawValue
 
     @State private var showingEdgeIntro = false
 
@@ -205,6 +206,19 @@ struct ControlSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Picker("Control Device Opens", selection: $controlDeviceStyle) {
+                    ForEach(ControlDeviceStyle.allCases) { style in
+                        Text(style.title).tag(style.rawValue)
+                    }
+                }
+            } footer: {
+                Text(controlDeviceStyle == ControlDeviceStyle.window.rawValue
+                     ? "Control Device in a device’s menu opens a window with a trackpad, a keyboard field and navigation buttons."
+                     : "Control Device in a device’s menu uses this Mac’s mouse and keyboard on the device until you press Option-Escape.")
+                    .foregroundStyle(.secondary)
+            }
+
             Section {
                 Toggle(isOn: $edgeControlEnabled) {
                     Text("Control a Device from the Screen Edge")
@@ -260,12 +274,12 @@ struct ControlSettingsView: View {
                     Text(AccessibilityPermission.settingsLocation)
                 }
             } footer: {
-                Text("Works the same for Control Device in a device’s menu and for the screen edge.")
+                Text("Applies to direct control from a device’s menu and to the screen edge.")
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 500)
+        .frame(width: 520, height: 580)
         .alert("Screen Edge Control Is On", isPresented: $showingEdgeIntro) {
             Button("OK", role: .cancel) {}
         } message: {
