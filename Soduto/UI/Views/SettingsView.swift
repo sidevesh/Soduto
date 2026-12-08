@@ -257,7 +257,7 @@ struct ControlSettingsView: View {
             }
 
             Section {
-                LabeledContent("Stop Controlling", value: "⌥⎋  Option-Escape")
+                LabeledContent("Stop Controlling", value: "⌥ Option + esc")
                 Toggle(isOn: Binding(get: { !suppressInterferenceWarning }, set: { suppressInterferenceWarning = !$0 })) {
                     Text("Explain When Another App Acts on This Mac")
                     Text("After a session in which something like a mouse utility opened Mission Control, show which utilities are running and how to keep them off.")
@@ -283,7 +283,7 @@ struct ControlSettingsView: View {
         .alert("Screen Edge Control Is On", isPresented: $showingEdgeIntro) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Push the pointer past the \(selectedEdge.title.lowercased()) edge of the screen to control \(targetName). To come back, move its pointer back out through the same edge.\n\nIf the pointer ever gets stuck on the device, press Option-Escape (⌥⎋) to take back your keyboard and mouse.")
+            Text("Push the pointer past the \(selectedEdge.title.lowercased()) edge of the screen to control \(targetName). To come back, move its pointer back out through the same edge.\n\nIf the pointer ever gets stuck on the device, press Option-Esc to take back your keyboard and mouse.")
         }
     }
 }

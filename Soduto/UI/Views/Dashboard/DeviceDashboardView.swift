@@ -33,8 +33,16 @@ struct DeviceDashboardView: View {
                 Menu {
                     Button("Force Reconnect…") { confirmingForceReconnect = true }
                 } label: {
-                    Label("More", systemImage: "ellipsis.circle")
+                    // Toolbar buttons already sit in a round glass button on macOS 26; a circled
+                    // ellipsis is the standard More icon before that
+                    if #available(macOS 26, *) {
+                        Label("More", systemImage: "ellipsis")
+                    } else {
+                        Label("More", systemImage: "ellipsis.circle")
+                    }
                 }
+                // A pull-down arrow under the icon isn't how toolbar More menus look in macOS apps
+                .menuIndicator(.hidden)
                 .help("More")
             }
         }

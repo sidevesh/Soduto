@@ -199,14 +199,14 @@ public class RemoteControlService: OutgoingService, ObservableObject {
         if isCapturing && targetDevice?.id == device.id {
             return [ServiceAction(id: ActionId.stopInputCapturing.rawValue,
                                   title: "Stop Controlling Device",
-                                  description: "Release the mouse and keyboard (⌥⎋)",
+                                  description: "Release the mouse and keyboard (Option-Esc)",
                                   service: self, device: device)]
         }
         return [ServiceAction(id: ActionId.startInputCapturing.rawValue,
                               title: "Control Device",
                               description: AppDefaultsStore.Preferences.Control.controlDeviceStyle == .window
                                 ? "Open a trackpad and keyboard window for the device"
-                                : "Use this Mac's mouse and keyboard on the device; press ⌥⎋ to stop",
+                                : "Use this Mac's mouse and keyboard on the device; press Option-Esc to stop",
                               service: self, device: device)]
     }
     
@@ -397,9 +397,9 @@ public class RemoteControlService: OutgoingService, ObservableObject {
         let hint: String
         switch mode {
         case .manual:
-            hint = "Press ⌥⎋ to return to this Mac"
+            hint = "Press ⌥ Option + esc to return to this Mac"
         case .edge(let edge):
-            hint = "Move back past the \(edge.title.lowercased()) edge, or press ⌥⎋"
+            hint = "Move back past the \(edge.title.lowercased()) edge, or press ⌥ Option + esc"
         }
         // KDE Connect Android reports false until a text field has focus with its Remote Keyboard as the
         // phone's keyboard, unless its accessibility keyboard receiver (newer versions) is on
