@@ -401,8 +401,10 @@ public class RemoteControlService: OutgoingService, ObservableObject {
         case .edge(let edge):
             hint = "Move back past the \(edge.title.lowercased()) edge, or press ⌥⎋"
         }
+        // KDE Connect Android reports false until a text field has focus with its Remote Keyboard as the
+        // phone's keyboard, unless its accessibility keyboard receiver (newer versions) is on
         let note = remoteKeyboardStates[device.id] == false
-            ? "Typing needs KDE Connect’s keyboard receiver turned on"
+            ? "To type, turn on KDE Connect’s keyboard receiver on the device, or pick its Remote Keyboard and tap a text field"
             : nil
         overlay.show(deviceName: device.name, symbolName: device.type.sfSymbolName, hint: hint, note: note)
     }
@@ -982,6 +984,8 @@ public class RemoteControlService: OutgoingService, ObservableObject {
                 }
                 if !key.isEmpty {
                     service.sendKey(key, shift: shift, ctrl: ctrl, alt: alt, command: command, to: device)
+                } else {
+                    Logger.services.notice("Remote control: key \(keyCode, privacy: .public) produced no text; not sent")
                 }
             }
             return nil
