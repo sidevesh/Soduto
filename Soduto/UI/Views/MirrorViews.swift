@@ -167,11 +167,11 @@ struct MirrorRootView: View {
             ZStack {
                 Color.black
                 MirrorVideoView(session: session)
-                    .opacity(session.launcherVisible ? 0.25 : 1)
-                    .blur(radius: session.launcherVisible ? 8 : 0)
 
                 if session.phase == .running && session.launcherVisible {
+                    // The launcher dims the picture and takes the clicks meant for it
                     MirrorLauncherView(session: session)
+                        .background(Color.black.opacity(0.78))
                         .transition(.opacity)
                 }
 
@@ -354,6 +354,14 @@ private struct MirrorStatusView: View {
         case "shizuku_needs_permission":
             return AnyView(message(title: "Allow Soduto in Shizuku",
                                    detail: "Shizuku is asking on the phone. Tap Allow, and mirroring starts by itself.",
+                                   action: ("Try Again", true)))
+        case "adb_needs_pairing":
+            return AnyView(message(title: "Pair Soduto with the phone",
+                                   detail: "Without Shizuku, Phone Mirroring uses the phone\u2019s Wireless debugging. On the phone open Settings \u2192 Developer options \u2192 Wireless debugging \u2192 Pair device with pairing code, then enter the code in the Soduto notification. Mirroring starts by itself. (Or install Shizuku, which needs no pairing.)",
+                                   action: ("Try Again", true)))
+        case "adb_unreachable":
+            return AnyView(message(title: "Turn on Wireless debugging",
+                                   detail: "Switch on Wireless debugging in the phone\u2019s Developer options. The phone has to be on Wi-Fi. Then try again.",
                                    action: ("Try Again", true)))
         case "shizuku_outdated":
             return AnyView(message(title: "Update Shizuku", detail: "The Shizuku on the phone is too old. Update it and try again.", action: ("Try Again", true)))
@@ -569,7 +577,7 @@ final class MirrorVideoNSView: NSView {
     // MARK: Keyboard
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.type == .keyDown, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+        guard window?.firstResponder === self, event.type == .keyDown, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
               let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
         switch key {
         case "v": session?.pasteFromMac()
