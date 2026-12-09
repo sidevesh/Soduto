@@ -42,6 +42,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
     public let incomingCapabilities = Set<Service.Capability>([
         DataPacket.mirrorStatusPacketType,
         DataPacket.mirrorVideoPacketType,
+        DataPacket.mirrorAudioPacketType,
         DataPacket.mirrorDevicePacketType,
         DataPacket.mirrorAppsPacketType,
     ])
@@ -57,6 +58,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
     private var windows: [Device.Id: MirrorWindowController] = [:]
     private var appDownloads: [Int64: (collector: Collector, deviceId: Device.Id)] = [:]
     private var videoDownloads: [Int64: Device.Id] = [:]
+    private var audioDownloads: [Int64: Device.Id] = [:]
 
     // MARK: Service methods
 
@@ -71,6 +73,14 @@ public class MirrorService: Service, DownloadTaskDelegate {
                 self.videoDownloads[task.id] = device.id
                 task.delegate = self
                 session.attachVideo(task)
+            }
+        case DataPacket.mirrorAudioPacketType:
+            guard let task = dataPacket.downloadTask else { return true }
+            MainActor.assumeIsolated {
+                guard let session = self.sessions[device.id] else { task.cancel(); return }
+                self.audioDownloads[task.id] = device.id
+                task.delegate = self
+                session.attachAudio(task)
             }
         case DataPacket.mirrorDevicePacketType:
             if let encoded = dataPacket.body["data"] as? String, let data = Data(base64Encoded: encoded) {
@@ -140,6 +150,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
         }
         appDownloads = appDownloads.filter { $0.value.deviceId != deviceId }
         videoDownloads = videoDownloads.filter { $0.value != deviceId }
+        audioDownloads = audioDownloads.filter { $0.value != deviceId }
     }
 
     // MARK: Packets out
@@ -162,6 +173,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
             if let deviceId = self.videoDownloads.removeValue(forKey: task.id) {
                 self.sessions[deviceId]?.videoEnded()
             }
+            self.audioDownloads.removeValue(forKey: task.id)
         }
     }
 }
@@ -210,6 +222,9 @@ final class MirrorSession: ObservableObject {
     @Published private(set) var hasPicture = false
     @Published var launcherVisible = true
     @Published var chromeVisible = true
+    /// The phone's audio is on and the Mac isn't playing it
+    @Published var isMuted = false
+    @Published private(set) var hasAudio = false
 
     // MARK: Properties
 
@@ -219,6 +234,9 @@ final class MirrorSession: ObservableObject {
     weak var inputView: NSView?
     private weak var service: MirrorService?
     private var videoTask: DownloadTask?
+    private var audioTask: DownloadTask?
+    private let audioPlayer = MirrorAudioPlayer()
+    private let audioQueue = DispatchQueue(label: "soduto.mirror.audio", qos: .userInteractive)
     private let videoQueue = DispatchQueue(label: "soduto.mirror.video", qos: .userInteractive)
     private let deviceMessages = ScrcpyDeviceMessageParser()
     private var clipboardTimer: Timer?
@@ -250,6 +268,7 @@ final class MirrorSession: ObservableObject {
             "dpi": NSNumber(value: MirrorSession.dpi),
             "maxFps": NSNumber(value: 60),
             "bitrate": NSNumber(value: 8_000_000),
+            "audio": NSNumber(value: true),
         ]), to: device)
     }
 
@@ -257,6 +276,10 @@ final class MirrorSession: ObservableObject {
         service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: ["action": "stop" as AnyObject]), to: device)
         videoTask?.cancel()
         videoTask = nil
+        audioTask?.cancel()
+        audioTask = nil
+        audioPlayer.stop()
+        hasAudio = false
         clipboardTimer?.invalidate()
         clipboardTimer = nil
         phase = .ended
@@ -339,9 +362,35 @@ final class MirrorSession: ObservableObject {
         })
     }
 
+    func attachAudio(_ task: DownloadTask) {
+        audioTask?.cancel()
+        audioTask = task
+
+        let parser = ScrcpyAudioParser()
+        let player = audioPlayer
+        parser.onCodec = { [weak self] codec in
+            let usable = codec == ScrcpyAudioParser.codecRaw
+            if usable { player.start() }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.hasAudio = usable }
+            }
+        }
+        parser.onSamples = { player.play($0) }
+        let queue = audioQueue
+        task.start(withDataHandler: { data in
+            queue.async { parser.feed(data) }
+        })
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+        audioPlayer.setMuted(isMuted)
+    }
+
     func videoEnded() {
         videoTask = nil
         if phase == .running { phase = .ended }
+        audioPlayer.stop()
     }
 
     func receiveDeviceData(_ data: Data) {
@@ -429,6 +478,79 @@ final class MirrorSession: ObservableObject {
             lastPasteboardChange = pasteboard.changeCount
         case .clipboardAck:
             break
+        }
+    }
+}
+
+
+// MARK: - Audio player
+
+/// Plays the phone's raw PCM through the Mac's speakers. Buffers are played as they arrive; if playback falls
+/// behind (the network stalled and caught up), the late ones are dropped to keep the sound in step with the picture.
+final class MirrorAudioPlayer: @unchecked Sendable {
+
+    private let engine = AVAudioEngine()
+    private let node = AVAudioPlayerNode()
+    private let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(ScrcpyAudioParser.sampleRate),
+                                       channels: AVAudioChannelCount(ScrcpyAudioParser.channels), interleaved: true)!
+    private let lock = NSLock()
+    private var running = false
+    private var queuedFrames = 0
+    /// Most audio kept waiting before the late buffers are dropped: a third of a second
+    private let maxQueuedFrames = ScrcpyAudioParser.sampleRate / 3
+
+    func start() {
+        lock.lock(); defer { lock.unlock() }
+        guard !running else { return }
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        do {
+            try engine.start()
+            node.play()
+            running = true
+        } catch {
+            Logger.services.error("Mirror: could not start audio playback: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func stop() {
+        lock.lock(); defer { lock.unlock() }
+        guard running else { return }
+        running = false
+        node.stop()
+        engine.stop()
+        engine.detach(node)
+        queuedFrames = 0
+    }
+
+    func setMuted(_ muted: Bool) {
+        node.volume = muted ? 0 : 1
+    }
+
+    func play(_ samples: Data) {
+        let bytesPerFrame = ScrcpyAudioParser.channels * MemoryLayout<Int16>.size
+        let frames = samples.count / bytesPerFrame
+        guard frames > 0 else { return }
+
+        lock.lock()
+        guard running, queuedFrames + frames <= maxQueuedFrames else {
+            lock.unlock()
+            return
+        }
+        queuedFrames += frames
+        lock.unlock()
+
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else { return }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        samples.withUnsafeBytes { raw in
+            guard let source = raw.baseAddress, let destination = buffer.audioBufferList.pointee.mBuffers.mData else { return }
+            memcpy(destination, source, frames * bytesPerFrame)
+        }
+        node.scheduleBuffer(buffer) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.queuedFrames = max(0, self.queuedFrames - frames)
+            self.lock.unlock()
         }
     }
 }
@@ -562,6 +684,7 @@ extension DataPacket {
     static let mirrorAppsRequestPacketType = "kdeconnect.mirror.apps.request"
     static let mirrorStatusPacketType = "kdeconnect.mirror.status"
     static let mirrorVideoPacketType = "kdeconnect.mirror.video"
+    static let mirrorAudioPacketType = "kdeconnect.mirror.audio"
     static let mirrorDevicePacketType = "kdeconnect.mirror.device"
     static let mirrorAppsPacketType = "kdeconnect.mirror.apps"
 }

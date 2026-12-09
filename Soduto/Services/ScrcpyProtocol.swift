@@ -102,6 +102,55 @@ final class ScrcpyVideoParser {
 }
 
 
+// MARK: - Audio stream
+
+/// The audio socket: a codec id, then packets with the same 12-byte header as video, each holding raw 16-bit
+/// little-endian stereo PCM at 48000 Hz (the phone is asked for the `raw` codec, so nothing needs decoding).
+final class ScrcpyAudioParser {
+
+    static let codecRaw: UInt32 = 0x00726177
+    static let sampleRate = 48_000
+    static let channels = 2
+
+    /// Called with the codec id; 0 or 1 means the phone isn't sending audio
+    var onCodec: ((UInt32) -> Void)?
+    var onSamples: ((Data) -> Void)?
+
+    private var gotCodec = false
+    private var usable = false
+    private var bytes: [UInt8] = []
+    private var offset = 0
+
+    func feed(_ data: Data) {
+        guard gotCodec == false || usable else { return }
+        bytes.append(contentsOf: data)
+        parse()
+        if offset > 1 << 16 {
+            bytes.removeFirst(offset)
+            offset = 0
+        }
+    }
+
+    private func parse() {
+        if !gotCodec {
+            guard bytes.count - offset >= 4 else { return }
+            let codec = (UInt32(bytes[offset]) << 24) | (UInt32(bytes[offset + 1]) << 16) | (UInt32(bytes[offset + 2]) << 8) | UInt32(bytes[offset + 3])
+            offset += 4
+            gotCodec = true
+            usable = codec == Self.codecRaw
+            onCodec?(codec)
+            guard usable else { return }
+        }
+        while bytes.count - offset >= 12 {
+            let size = (Int(bytes[offset + 8]) << 24) | (Int(bytes[offset + 9]) << 16) | (Int(bytes[offset + 10]) << 8) | Int(bytes[offset + 11])
+            guard bytes.count - offset >= 12 + size else { return }
+            if size > 0 { onSamples?(Data(bytes[offset + 12..<offset + 12 + size])) }
+            offset += 12 + size
+        }
+    }
+}
+
+
 // MARK: - H.264
 
 enum H264 {

@@ -201,6 +201,10 @@ private struct MirrorToolbar: View {
         HStack(spacing: 2) {
             toolbarButton("chevron.backward", help: "Back (⌘[)") { session.goBack() }
             toolbarButton("square.grid.2x2", help: "Home (⌘1)") { session.showLauncher() }
+            if session.hasAudio {
+                toolbarButton(session.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                              help: session.isMuted ? "Unmute the phone" : "Mute the phone") { session.toggleMute() }
+            }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
