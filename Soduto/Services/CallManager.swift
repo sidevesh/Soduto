@@ -65,6 +65,22 @@ final class CallManager: ObservableObject {
         return false
     }
 
+    /// A short line for menus: what calling is doing right now
+    var statusDescription: String {
+        switch connectionStatus {
+        case .off: return "Phone calls are off"
+        case .noPhone: return "No phone paired with this Mac"
+        case .severalPhones: return "Choose a phone in Settings"
+        case .bluetoothNotAllowed: return "Bluetooth access is needed"
+        case .connecting(let name): return "Connecting to \(name)…"
+        case .connected(let name): return "Connected to \(name)"
+        case .disconnected(let name): return "\(name) isn't connected"
+        }
+    }
+
+    /// A call can be placed from this Mac right now
+    var canDial: Bool { isHandlingCalls && call == nil }
+
     private let engine = HandsFreeEngine()
     private let ringer = Ringer()
     private let microphone = MicrophoneMute()
@@ -89,6 +105,7 @@ final class CallManager: ObservableObject {
         connectWatcher.onConnect = { [weak self] address in
             MainActor.assumeIsolated { self?.phoneDidConnect(address: address) }
         }
+        CallTouchBar.shared.start()
         update()
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }

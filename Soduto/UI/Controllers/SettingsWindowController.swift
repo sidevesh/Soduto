@@ -13,6 +13,7 @@ import SwiftUI
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private let model: SettingsModel
+    private let tabController: NSTabViewController
     private let runCommandsModel = RunCommandsViewModel()
     private var localKeyMonitor: Any?
 
@@ -35,6 +36,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         tabs.addTabViewItem(Self.tab("Run Commands", symbol: "apple.terminal", view: RunCommandsView(viewModel: runCommandsModel).frame(width: 520, height: 420)))
         tabs.addTabViewItem(Self.tab("Calls", symbol: "phone", view: CallsSettingsView(manager: .shared)))
         tabs.addTabViewItem(Self.tab("Updates", symbol: "arrow.triangle.2.circlepath", view: UpdatesSettingsView(model: model)))
+
+        self.tabController = tabs
 
         let window = NSWindow(contentViewController: tabs)
         window.styleMask = [.titled, .closable, .miniaturizable]
@@ -71,7 +74,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         return item
     }
 
-    func show() {
+    /// Shows the window, on the tab labelled `tab` (for example "Calls") when given
+    func show(tab: String? = nil) {
+        if let tab, let index = tabController.tabViewItems.firstIndex(where: { $0.label == tab }) {
+            tabController.selectedTabViewItemIndex = index
+        }
         model.reload()
         runCommandsModel.reload()
         if window?.isVisible == false {

@@ -29,6 +29,10 @@ public class StatusBarMenuController: NSObject, NSWindowDelegate, NSMenuDelegate
     /// Toggles media sync (MPRIS, both directions); inserted below "Launch on Login" in `awakeFromNib`
     private let mediaSyncMenuItem = NSMenuItem(title: NSLocalizedString("Sync Media Playback", comment: "Status bar menu item"), action: nil, keyEquivalent: "")
     
+    /// "Calls" submenu: status, placing a call from this Mac, and controls for the call in progress
+    private let callsMenuItem = NSMenuItem(title: NSLocalizedString("Calls", comment: "Status bar menu item"), action: nil, keyEquivalent: "")
+    private let callsMenu = NSMenu(title: "Calls")
+
     private var settingsWindowController: SettingsWindowController?
     /// The template Soduto icon, shown unless the menu bar is set to show a single connected device's status
     private var sodutoStatusIcon: NSImage?
@@ -53,6 +57,10 @@ public class StatusBarMenuController: NSObject, NSWindowDelegate, NSMenuDelegate
         // Frequently toggled, so it sits with Open Dashboard rather than in Settings
         let dashboardIndex = self.statusBarMenu.index(of: self.dashboardMenuItem)
         self.statusBarMenu.insertItem(self.mediaSyncMenuItem, at: dashboardIndex >= 0 ? dashboardIndex + 1 : self.statusBarMenu.numberOfItems)
+
+        self.callsMenuItem.image = NSImage(systemSymbolName: "phone", accessibilityDescription: NSLocalizedString("Calls", comment: "Status bar menu item"))
+        self.callsMenuItem.submenu = self.callsMenu
+        self.statusBarMenu.insertItem(self.callsMenuItem, at: self.statusBarMenu.index(of: self.mediaSyncMenuItem) + 1)
         
         let dragTypes: [NSPasteboard.PasteboardType] = [
             NSPasteboard.PasteboardType(UTType.url.identifier),
@@ -111,7 +119,73 @@ public class StatusBarMenuController: NSObject, NSWindowDelegate, NSMenuDelegate
         
     }
     
+    // MARK: Calls
+
+    @objc private func openDialer(_ sender: Any?) {
+        MainActor.assumeIsolated { CallWindows.shared.showDialer() }
+    }
+
+    @objc private func openCallsSettings(_ sender: Any?) {
+        showSettings(tab: "Calls")
+    }
+
+    @objc private func acceptCall(_ sender: Any?) { MainActor.assumeIsolated { CallManager.shared.accept() } }
+    @objc private func declineCall(_ sender: Any?) { MainActor.assumeIsolated { CallManager.shared.decline() } }
+    @objc private func endCall(_ sender: Any?) { MainActor.assumeIsolated { CallManager.shared.end() } }
+    @objc private func toggleCallMute(_ sender: Any?) { MainActor.assumeIsolated { CallManager.shared.toggleMute() } }
+    @objc private func toggleCallAudio(_ sender: Any?) { MainActor.assumeIsolated { CallManager.shared.toggleAudioRoute() } }
+
+    /// What the Calls submenu shows: the connection, then either the call in progress or what you can do
+    @MainActor
+    private func rebuildCallsMenu() {
+        let manager = CallManager.shared
+        callsMenu.removeAllItems()
+
+        func add(_ title: String, _ action: Selector?, enabled: Bool = true) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = enabled && action != nil
+            callsMenu.addItem(item)
+        }
+
+        add(manager.statusDescription, nil, enabled: false)
+        callsMenu.addItem(.separator())
+
+        if let call = manager.call {
+            let who = manager.callerName ?? call.number ?? NSLocalizedString("Unknown Caller", comment: "Call menu")
+            switch call.phase {
+            case .incoming:
+                add(String(format: NSLocalizedString("Incoming call from %@", comment: "Call menu"), who), nil, enabled: false)
+                add(NSLocalizedString("Accept", comment: "Call menu"), #selector(acceptCall(_:)))
+                add(NSLocalizedString("Decline", comment: "Call menu"), #selector(declineCall(_:)))
+            case .outgoing, .active:
+                let line = call.phase == .outgoing
+                    ? String(format: NSLocalizedString("Calling %@…", comment: "Call menu"), who)
+                    : String(format: NSLocalizedString("On a call with %@", comment: "Call menu"), who)
+                add(line, nil, enabled: false)
+                if call.isHere {
+                    add(call.isMuted ? NSLocalizedString("Unmute", comment: "Call menu") : NSLocalizedString("Mute", comment: "Call menu"), #selector(toggleCallMute(_:)))
+                    add(call.audioOnMac ? NSLocalizedString("Move Audio to Phone", comment: "Call menu") : NSLocalizedString("Move Audio to This Mac", comment: "Call menu"), #selector(toggleCallAudio(_:)))
+                } else {
+                    add(NSLocalizedString("Audio is on the phone", comment: "Call menu"), nil, enabled: false)
+                }
+                add(NSLocalizedString("End Call", comment: "Call menu"), #selector(endCall(_:)))
+            }
+        } else if case .off = manager.connectionStatus {
+            add(NSLocalizedString("Turn On Phone Calls…", comment: "Call menu"), #selector(openCallsSettings(_:)))
+        } else {
+            add(NSLocalizedString("Call a Number…", comment: "Call menu"), #selector(openDialer(_:)), enabled: manager.canDial)
+        }
+
+        callsMenu.addItem(.separator())
+        add(NSLocalizedString("Calls Settings…", comment: "Call menu"), #selector(openCallsSettings(_:)))
+    }
+
     @IBAction func openPreferences(_ sender: Any?) {
+        showSettings(tab: nil)
+    }
+
+    private func showSettings(tab: String?) {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(
                 config: config,
@@ -120,7 +194,7 @@ public class StatusBarMenuController: NSObject, NSWindowDelegate, NSMenuDelegate
                 onOpenDashboard: { [weak self] in self?.openDashboard(nil) }
             )
         }
-        settingsWindowController?.show()
+        settingsWindowController?.show(tab: tab)
     }
     
     @IBAction func openDashboard(_ sender: Any?) {
@@ -204,6 +278,7 @@ public class StatusBarMenuController: NSObject, NSWindowDelegate, NSMenuDelegate
             self.dashboardMenuItem?.isEnabled = true
             self.refreshMenuDeviceList()
             self.mediaSyncMenuItem.state = (self.serviceManager?.service(ofType: MediaPlayerService.self)?.isMediaSyncEnabled ?? false) ? .on : .off
+            MainActor.assumeIsolated { self.rebuildCallsMenu() }
         }
     }
     

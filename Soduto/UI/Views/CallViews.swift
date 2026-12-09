@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 /// The windows for phone calls, laid out like macOS's own calling UI for iPhone calls: an incoming-call
@@ -18,6 +19,7 @@ final class CallWindows {
 
     private var incomingPanel: NSPanel?
     private var inCallPanel: NSPanel?
+    private var dialerWindow: NSWindow?
 
     // MARK: Incoming
 
@@ -83,6 +85,35 @@ final class CallWindows {
         guard let panel = inCallPanel else { return }
         inCallPanel = nil
         Self.fadeOut(panel)
+    }
+
+    // MARK: Dialer
+
+    /// A small window to type or paste a number and call it from the phone, audio on this Mac
+    func showDialer() {
+        if let window = dialerWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let controller = NSHostingController(rootView: DialerView(manager: .shared) { [weak self] in
+            self?.hideDialer()
+        })
+        controller.sizingOptions = [.preferredContentSize]
+        let window = NSWindow(contentViewController: controller)
+        window.title = "Call a Number"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+        window.center()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        dialerWindow = window
+    }
+
+    func hideDialer() {
+        dialerWindow?.close()
+        dialerWindow = nil
     }
 
     // MARK: Helpers
@@ -225,6 +256,195 @@ private struct InCallView: View {
         let minutes = (seconds % 3600) / 60
         let rest = seconds % 60
         return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%d:%02d", minutes, rest)
+    }
+}
+
+// MARK: - Dialer
+
+private struct DialerView: View {
+    @ObservedObject var manager: CallManager
+    let onDone: () -> Void
+    @State private var number = ""
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack {
+                TextField("Phone number", text: $number)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 22, weight: .light).monospacedDigit())
+                    .multilineTextAlignment(.center)
+                    .focused($fieldFocused)
+                    .onSubmit(call)
+                    .onChange(of: number) { _, value in
+                        let cleaned = Self.cleaned(value)
+                        if cleaned != value { number = cleaned }
+                    }
+                if !number.isEmpty {
+                    Button {
+                        number.removeLast()
+                    } label: {
+                        Image(systemName: "delete.left").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Delete")
+                }
+            }
+            .padding(.horizontal, 6)
+
+            Keypad { digit in number.append(digit) }
+
+            VStack(spacing: 4) {
+                CircleButton(symbol: "phone.fill", tint: .green, help: "Call", action: call)
+                    .opacity(canCall ? 1 : 0.4)
+                    .disabled(!canCall)
+                if !manager.canDial {
+                    Text(manager.call == nil ? manager.statusDescription : "Already on a call")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 270)
+        .onAppear { fieldFocused = true }
+    }
+
+    private var canCall: Bool { manager.canDial && number.contains(where: \.isNumber) }
+
+    private func call() {
+        guard canCall else { return }
+        manager.dial(number)
+        onDone()
+    }
+
+    /// Digits, + * # and nothing else, so a pasted "(555) 010-9999" becomes "5550109999"
+    private static func cleaned(_ value: String) -> String {
+        String(value.filter { $0.isNumber || "+*#".contains($0) })
+    }
+}
+
+// MARK: - Touch Bar
+
+/// Call controls on the Touch Bar, taking over the whole bar while a call needs you, like macOS does for an
+/// incoming iPhone call: the caller, then Decline and Accept (or Mute and End once you are on the call).
+///
+/// A bar that stays up whichever app is in front can only be shown through Apple's private "system modal"
+/// Touch Bar calls, which are looked up at run time so that nothing happens (and nothing breaks) on a Mac
+/// without a Touch Bar or an OS release that no longer has them.
+@MainActor
+final class CallTouchBar: NSObject, NSTouchBarDelegate {
+    static let shared = CallTouchBar()
+
+    private static let nameId = NSTouchBarItem.Identifier("com.soduto.soduto.call.touchbar.name")
+    private static let declineId = NSTouchBarItem.Identifier("com.soduto.soduto.call.touchbar.decline")
+    private static let acceptId = NSTouchBarItem.Identifier("com.soduto.soduto.call.touchbar.accept")
+    private static let muteId = NSTouchBarItem.Identifier("com.soduto.soduto.call.touchbar.mute")
+    private static let endId = NSTouchBarItem.Identifier("com.soduto.soduto.call.touchbar.end")
+
+    private var touchBar: NSTouchBar?
+    private var cancellable: AnyCancellable?
+
+    /// Starts following the call; call once at launch
+    func start() {
+        guard cancellable == nil else { return }
+        let manager = CallManager.shared
+        // The change is delivered after it is made, so `refresh` reads the new state
+        cancellable = manager.$call.combineLatest(manager.$callerName)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
+    }
+
+    private func refresh() {
+        let manager = CallManager.shared
+        // Only a call that needs you: ringing, or one you took on this Mac
+        guard let call = manager.call, call.phase == .incoming || call.isHere else {
+            dismiss()
+            return
+        }
+        let bar = NSTouchBar()
+        bar.delegate = self
+        bar.defaultItemIdentifiers = call.phase == .incoming
+            ? [Self.nameId, .flexibleSpace, Self.declineId, Self.acceptId]
+            : [Self.nameId, .flexibleSpace, Self.muteId, Self.endId]
+        dismiss()
+        touchBar = bar
+        Self.presentSystemModal(bar)
+    }
+
+    private func dismiss() {
+        guard let bar = touchBar else { return }
+        touchBar = nil
+        Self.dismissSystemModal(bar)
+    }
+
+    // MARK: NSTouchBarDelegate
+
+    func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
+        let manager = CallManager.shared
+        let item = NSCustomTouchBarItem(identifier: identifier)
+        switch identifier {
+        case Self.nameId:
+            let label = NSTextField(labelWithString: callTitle(manager))
+            label.font = .systemFont(ofSize: 15, weight: .semibold)
+            label.lineBreakMode = .byTruncatingTail
+            item.view = label
+        case Self.declineId:
+            item.view = button("Decline", symbol: "phone.down.fill", color: .systemRed, action: #selector(decline))
+        case Self.acceptId:
+            item.view = button("Accept", symbol: "phone.fill", color: .systemGreen, action: #selector(accept))
+        case Self.muteId:
+            let muted = manager.call?.isMuted == true
+            item.view = button(muted ? "Unmute" : "Mute", symbol: muted ? "mic.slash.fill" : "mic.fill", color: nil, action: #selector(mute))
+        case Self.endId:
+            item.view = button("End", symbol: "phone.down.fill", color: .systemRed, action: #selector(end))
+        default:
+            return nil
+        }
+        return item
+    }
+
+    private func button(_ title: String, symbol: String, color: NSColor?, action: Selector) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        button.imagePosition = .imageLeading
+        button.bezelColor = color
+        return button
+    }
+
+    @objc private func accept() { CallManager.shared.accept() }
+    @objc private func decline() { CallManager.shared.decline() }
+    @objc private func mute() {
+        CallManager.shared.toggleMute()
+        refresh()
+    }
+    @objc private func end() { CallManager.shared.end() }
+
+    // MARK: Private system-modal presentation
+
+    private static func presentSystemModal(_ bar: NSTouchBar) {
+        typealias Present = @convention(c) (AnyObject, Selector, NSTouchBar, Int, NSString?) -> Void
+        for name in ["presentSystemModalTouchBar:placement:systemTrayItemIdentifier:",
+                     "presentSystemModalFunctionBar:placement:systemTrayItemIdentifier:"] {
+            let selector = NSSelectorFromString(name)
+            guard let method = class_getClassMethod(NSTouchBar.self, selector) else { continue }
+            let present = unsafeBitCast(method_getImplementation(method), to: Present.self)
+            present(NSTouchBar.self, selector, bar, 1, nil)
+            return
+        }
+    }
+
+    private static func dismissSystemModal(_ bar: NSTouchBar) {
+        typealias Dismiss = @convention(c) (AnyObject, Selector, NSTouchBar) -> Void
+        for name in ["dismissSystemModalTouchBar:", "dismissSystemModalFunctionBar:"] {
+            let selector = NSSelectorFromString(name)
+            guard let method = class_getClassMethod(NSTouchBar.self, selector) else { continue }
+            let dismiss = unsafeBitCast(method_getImplementation(method), to: Dismiss.self)
+            dismiss(NSTouchBar.self, selector, bar)
+            return
+        }
     }
 }
 
