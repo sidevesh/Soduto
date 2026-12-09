@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import Combine
 import CoreAudio
 import CoreBluetooth
 import IOBluetooth
@@ -40,6 +41,8 @@ final class CallManager: ObservableObject {
         var isHere: Bool
         var isMuted = false
         var audioOnMac = true
+        /// Rang us (as opposed to placed from the phone or this Mac)
+        var isIncoming = false
     }
 
     enum ConnectionStatus: Equatable {
@@ -58,12 +61,31 @@ final class CallManager: ObservableObject {
     @Published private(set) var connectionStatus: ConnectionStatus = .off
     @Published private(set) var callerName: String?
     @Published private(set) var callerPhoto: NSImage?
+    /// The phone's own call log, when it can give one (the Soduto Android app can; stock KDE Connect can't),
+    /// newest first. nil means "not available": the Phone window then lists the calls this Mac saw itself.
+    @Published private(set) var phoneHistory: [CallRecord]?
 
     /// True while this Mac is connected as the phone's hands-free device
     var isHandlingCalls: Bool {
         if case .connected = connectionStatus { return true }
         return false
     }
+
+    /// A short line for menus: what calling is doing right now
+    var statusDescription: String {
+        switch connectionStatus {
+        case .off: return "Phone calls are off"
+        case .noPhone: return "No phone paired with this Mac"
+        case .severalPhones: return "Choose a phone in Settings"
+        case .bluetoothNotAllowed: return "Bluetooth access is needed"
+        case .connecting(let name): return "Connecting to \(name)…"
+        case .connected(let name): return "Connected to \(name)"
+        case .disconnected(let name): return "\(name) isn't connected"
+        }
+    }
+
+    /// A call can be placed from this Mac right now
+    var canDial: Bool { isHandlingCalls && call == nil }
 
     private let engine = HandsFreeEngine()
     private let ringer = Ringer()
@@ -72,6 +94,7 @@ final class CallManager: ObservableObject {
     private var phoneSearchTimer: Timer?
     private let connectWatcher = BluetoothConnectWatcher()
     private var defaultsObserver: NSObjectProtocol?
+    private var callLogObserver: AnyCancellable?
     private var runningAddress: String?
 
     private init() {
@@ -89,6 +112,8 @@ final class CallManager: ObservableObject {
         connectWatcher.onConnect = { [weak self] address in
             MainActor.assumeIsolated { self?.phoneDidConnect(address: address) }
         }
+        CallTouchBar.shared.start()
+        observePhoneHistory()
         update()
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
@@ -265,7 +290,7 @@ final class CallManager: ObservableObject {
             endCallUI()
         case .incoming(let number):
             if call == nil {
-                call = Call(number: number, phase: .incoming, startedAt: nil, isHere: false)
+                call = Call(number: number, phase: .incoming, startedAt: nil, isHere: false, isIncoming: true)
                 callerName = nil
                 callerPhoto = nil
                 CallWindows.shared.showIncoming()
@@ -306,6 +331,13 @@ final class CallManager: ObservableObject {
     }
 
     private func endCallUI() {
+        if let call {
+            CallHistory.shared.record(call, name: callerName)
+            // The phone writes the call to its log a moment after it ends
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                MainActor.assumeIsolated { self?.refreshPhoneHistory() }
+            }
+        }
         ringer.stop()
         if call?.isMuted == true {
             microphone.setMuted(false)
@@ -317,14 +349,93 @@ final class CallManager: ObservableObject {
         CallWindows.shared.hideInCall()
     }
 
-    /// Name and photo from the phone's synced contacts or this Mac's Contacts
-    private func resolveCaller(number: String) {
+    // MARK: Phone call history
+
+    private func observePhoneHistory() {
+        guard callLogObserver == nil,
+              let service = AppDelegate.shared().serviceManager.service(ofType: CallLogService.self) else { return }
+        callLogObserver = service.$entries.combineLatest(service.$supportedDevices)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePhoneHistory() }
+            }
+    }
+
+    private func updatePhoneHistory() {
+        guard let service = AppDelegate.shared().serviceManager.service(ofType: CallLogService.self),
+              let device = phoneDevice(), service.isSupported(by: device) else {
+            phoneHistory = nil
+            return
+        }
+        // An empty list until the phone has answered
+        phoneHistory = (service.entries[device.id] ?? []).map(CallRecord.init)
+    }
+
+    /// Asks the phone for its call log again (does nothing when it can't give one)
+    func refreshPhoneHistory() {
+        guard let service = AppDelegate.shared().serviceManager.service(ofType: CallLogService.self),
+              let device = phoneDevice(), service.isSupported(by: device) else { return }
+        service.requestHistory(for: device)
+    }
+
+    /// The KDE Connect device that is the phone we are connected to for calls
+    private func phoneDevice() -> Device? {
         let app = AppDelegate.shared()
-        guard let contacts = app.serviceManager.service(ofType: ContactsService.self) else { return }
         let phoneName = (runningAddress.flatMap { IOBluetoothDevice(addressString: $0)?.name } ?? "").lowercased()
         let paired = app.deviceManager.pairedDevices
-        let device = paired.first { $0.name.lowercased() == phoneName } ?? paired.first { $0.type == .Phone } ?? paired.first
-        guard let device, let contact = contacts.lookupContact(phoneNumber: number, deviceId: device.id) else { return }
+        return paired.first { $0.name.lowercased() == phoneName } ?? paired.first { $0.type == .Phone } ?? paired.first
+    }
+
+    struct DialerContact: Identifiable {
+        let id: String
+        let name: String
+        let number: String
+        /// "mobile", "home" or "work"
+        let label: String?
+    }
+
+    /// The phone's synced contacts that have a number, by name, for picking someone to call. (Contacts
+    /// from this Mac are left out: the index only keeps the last digits of each number, which is no
+    /// good for dialing.)
+    /// "mobile", "home" or "work" for each phone-contact number (keyed like `VCard.PhoneNumber.normalized`),
+    /// the label the Phone app shows under a name
+    func numberLabels() -> [String: String] {
+        guard let contacts = AppDelegate.shared().serviceManager.service(ofType: ContactsService.self),
+              let device = phoneDevice() else { return [:] }
+        var labels: [String: String] = [:]
+        for card in contacts.allPhoneContacts(deviceId: device.id) {
+            for phone in card.phoneNumbers where !phone.normalized.isEmpty && labels[phone.normalized] == nil {
+                let types = phone.types
+                labels[phone.normalized] = types.contains { $0.contains("cell") || $0.contains("mobile") } ? "mobile"
+                    : types.contains("home") ? "home"
+                    : types.contains("work") ? "work" : "phone"
+            }
+        }
+        return labels
+    }
+
+    func dialerContacts() -> [DialerContact] {
+        guard let contacts = AppDelegate.shared().serviceManager.service(ofType: ContactsService.self),
+              let device = phoneDevice() else { return [] }
+        var seen = Set<String>()
+        var result: [DialerContact] = []
+        for card in contacts.allPhoneContacts(deviceId: device.id) {
+            guard let name = card.displayName else { continue }
+            for phone in card.phoneNumbers where !phone.normalized.isEmpty && seen.insert(phone.normalized).inserted {
+                let types = phone.types
+                let label = types.contains { $0.contains("cell") || $0.contains("mobile") } ? "mobile"
+                    : types.contains("home") ? "home"
+                    : types.contains("work") ? "work" : "phone"
+                result.append(DialerContact(id: phone.normalized, name: name, number: phone.raw, label: label))
+            }
+        }
+        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Name and photo from the phone's synced contacts or this Mac's Contacts
+    private func resolveCaller(number: String) {
+        guard let contacts = AppDelegate.shared().serviceManager.service(ofType: ContactsService.self) else { return }
+        guard let device = phoneDevice(), let contact = contacts.lookupContact(phoneNumber: number, deviceId: device.id) else { return }
         callerName = contact.displayName
         callerPhoto = contact.photo
     }
@@ -549,5 +660,85 @@ final class BluetoothConnectWatcher: NSObject, @unchecked Sendable {
         guard let address = device.addressString else { return }
         let onConnect = self.onConnect
         DispatchQueue.main.async { onConnect?(address) }
+    }
+}
+
+
+// MARK: - Recent calls
+
+/// One call this Mac saw, for the Recents list in the Phone window
+struct CallRecord: Codable, Identifiable, Equatable {
+    enum Kind: String, Codable {
+        case incoming, outgoing, missed
+        /// Turned away without answering (the phone's log tells these from missed ones)
+        case declined
+    }
+
+    var id = UUID()
+    var number: String?
+    var name: String?
+    var kind: Kind
+    var date: Date
+    /// How long the call was connected, for calls that were
+    var duration: TimeInterval?
+}
+
+extension CallRecord {
+    /// An entry of the phone's own call log
+    init(_ entry: CallLogService.Entry) {
+        let kind: Kind
+        switch entry.kind {
+        case .incoming, .voicemail: kind = .incoming
+        case .outgoing: kind = .outgoing
+        case .missed: kind = .missed
+        case .rejected, .blocked: kind = .declined
+        }
+        self.init(number: entry.number, name: entry.name, kind: kind, date: entry.date,
+                  duration: entry.duration > 0 ? entry.duration : nil)
+    }
+}
+
+/// The calls seen while this Mac was connected to the phone as its hands-free device. Bluetooth hands-free
+/// gives no call history of its own, so calls made or taken on the phone while it wasn't connected are missing.
+@MainActor
+final class CallHistory: ObservableObject {
+    static let shared = CallHistory()
+
+    @Published private(set) var records: [CallRecord] = []
+
+    private static let defaultsKey = "CallHistory"
+    private static let limit = 100
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+           let saved = try? JSONDecoder().decode([CallRecord].self, from: data) {
+            records = saved
+        }
+    }
+
+    /// Notes a call that has just ended
+    func record(_ call: CallManager.Call, name: String?) {
+        let connected = call.phase == .active
+        let kind: CallRecord.Kind = call.isIncoming ? (connected ? .incoming : .missed) : .outgoing
+        let duration = connected ? call.startedAt.map { Date().timeIntervalSince($0) } : nil
+        records.insert(CallRecord(number: call.number, name: name, kind: kind, date: Date(), duration: duration), at: 0)
+        if records.count > Self.limit { records.removeLast(records.count - Self.limit) }
+        save()
+    }
+
+    func remove(_ record: CallRecord) {
+        records.removeAll { $0.id == record.id }
+        save()
+    }
+
+    func removeAll() {
+        records = []
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(records) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
     }
 }

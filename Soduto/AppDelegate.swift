@@ -82,6 +82,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, DeviceManagerDelegate {
         self.serviceManager.add(service: DigitizerService())
         self.serviceManager.add(service: RemoteControlService())
         self.serviceManager.add(service: LockService())
+        self.serviceManager.add(service: CallLogService())
         self.serviceManager.add(service: WebcamService())
         self.serviceManager.add(service: RunCommandService())
         self.serviceManager.add(service: MediaPlayerService())
@@ -106,6 +107,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, DeviceManagerDelegate {
         showWelcomeWindow()
     }
     
+    /// A tel: link opened with Soduto: fill the number into the dialer. It never calls straight away,
+    /// so a link on a web page can't place a call on its own.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let number = CallWindows.number(fromTelURL: url) else { continue }
+            Task { @MainActor in CallWindows.shared.showDialer(prefill: number) }
+        }
+    }
+
     func applicationWillTerminate(_ aNotification: Notification) {
         Logger.general.notice("Soduto is quitting normally")
         UserDefaults.standard.removeObject(forKey: Self.lastAliveKey)
