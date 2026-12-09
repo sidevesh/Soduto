@@ -106,6 +106,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, DeviceManagerDelegate {
         showWelcomeWindow()
     }
     
+    /// A tel: link opened with Soduto: fill the number into the dialer. It never calls straight away,
+    /// so a link on a web page can't place a call on its own.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let number = CallWindows.number(fromTelURL: url) else { continue }
+            Task { @MainActor in CallWindows.shared.showDialer(prefill: number) }
+        }
+    }
+
     func applicationWillTerminate(_ aNotification: Notification) {
         Logger.general.notice("Soduto is quitting normally")
         UserDefaults.standard.removeObject(forKey: Self.lastAliveKey)

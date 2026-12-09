@@ -334,14 +334,41 @@ final class CallManager: ObservableObject {
         CallWindows.shared.hideInCall()
     }
 
-    /// Name and photo from the phone's synced contacts or this Mac's Contacts
-    private func resolveCaller(number: String) {
+    /// The KDE Connect device that is the phone we are connected to for calls
+    private func phoneDevice() -> Device? {
         let app = AppDelegate.shared()
-        guard let contacts = app.serviceManager.service(ofType: ContactsService.self) else { return }
         let phoneName = (runningAddress.flatMap { IOBluetoothDevice(addressString: $0)?.name } ?? "").lowercased()
         let paired = app.deviceManager.pairedDevices
-        let device = paired.first { $0.name.lowercased() == phoneName } ?? paired.first { $0.type == .Phone } ?? paired.first
-        guard let device, let contact = contacts.lookupContact(phoneNumber: number, deviceId: device.id) else { return }
+        return paired.first { $0.name.lowercased() == phoneName } ?? paired.first { $0.type == .Phone } ?? paired.first
+    }
+
+    struct DialerContact: Identifiable {
+        let id: String
+        let name: String
+        let number: String
+    }
+
+    /// The phone's synced contacts that have a number, by name, for picking someone to call. (Contacts
+    /// from this Mac are left out: the index only keeps the last digits of each number, which is no
+    /// good for dialing.)
+    func dialerContacts() -> [DialerContact] {
+        guard let contacts = AppDelegate.shared().serviceManager.service(ofType: ContactsService.self),
+              let device = phoneDevice() else { return [] }
+        var seen = Set<String>()
+        var result: [DialerContact] = []
+        for card in contacts.allPhoneContacts(deviceId: device.id) {
+            guard let name = card.displayName else { continue }
+            for phone in card.phoneNumbers where !phone.normalized.isEmpty && seen.insert(phone.normalized).inserted {
+                result.append(DialerContact(id: phone.normalized, name: name, number: phone.raw))
+            }
+        }
+        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Name and photo from the phone's synced contacts or this Mac's Contacts
+    private func resolveCaller(number: String) {
+        guard let contacts = AppDelegate.shared().serviceManager.service(ofType: ContactsService.self) else { return }
+        guard let device = phoneDevice(), let contact = contacts.lookupContact(phoneNumber: number, deviceId: device.id) else { return }
         callerName = contact.displayName
         callerPhoto = contact.photo
     }

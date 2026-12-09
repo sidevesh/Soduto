@@ -20,6 +20,7 @@ final class CallWindows {
     private var incomingPanel: NSPanel?
     private var inCallPanel: NSPanel?
     private var dialerWindow: NSWindow?
+    private let dialerModel = DialerModel()
 
     // MARK: Incoming
 
@@ -90,13 +91,17 @@ final class CallWindows {
     // MARK: Dialer
 
     /// A small window to type or paste a number and call it from the phone, audio on this Mac
-    func showDialer() {
+    func showDialer(prefill: String? = nil) {
+        if let prefill {
+            dialerModel.number = DialerModel.cleaned(prefill)
+            dialerModel.showsContacts = false
+        }
         if let window = dialerWindow {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let controller = NSHostingController(rootView: DialerView(manager: .shared) { [weak self] in
+        let controller = NSHostingController(rootView: DialerView(manager: .shared, model: dialerModel) { [weak self] in
             self?.hideDialer()
         })
         controller.sizingOptions = [.preferredContentSize]
@@ -114,6 +119,18 @@ final class CallWindows {
     func hideDialer() {
         dialerWindow?.close()
         dialerWindow = nil
+        dialerModel.number = ""
+        dialerModel.showsContacts = false
+    }
+
+    /// The number in a tel: link ("tel:+1-555-010-9999;phone-context=..." gives "+15550109999"), or nil
+    nonisolated static func number(fromTelURL url: URL) -> String? {
+        guard url.scheme?.lowercased() == "tel" else { return nil }
+        var text = url.absoluteString.dropFirst("tel:".count)
+        while text.hasPrefix("/") { text = text.dropFirst() }
+        if let end = text.firstIndex(where: { $0 == ";" || $0 == "?" }) { text = text[..<end] }
+        let cleaned = DialerModel.cleaned(String(text).removingPercentEncoding ?? String(text))
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     // MARK: Helpers
@@ -261,38 +278,66 @@ private struct InCallView: View {
 
 // MARK: - Dialer
 
+/// What the dialer window shows, shared so a tel: link can fill the number into a window that is already open
+@MainActor
+final class DialerModel: ObservableObject {
+    @Published var number = ""
+    @Published var showsContacts = false
+
+    /// Digits, + * # and nothing else, so a pasted "(555) 010-9999" becomes "5550109999"
+    nonisolated static func cleaned(_ value: String) -> String {
+        String(value.filter { $0.isNumber || "+*#".contains($0) })
+    }
+}
+
 private struct DialerView: View {
     @ObservedObject var manager: CallManager
+    @ObservedObject var model: DialerModel
     let onDone: () -> Void
-    @State private var number = ""
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
         VStack(spacing: 14) {
-            HStack {
-                TextField("Phone number", text: $number)
+            HStack(spacing: 8) {
+                TextField("Phone number", text: $model.number)
                     .textFieldStyle(.plain)
                     .font(.system(size: 22, weight: .light).monospacedDigit())
                     .multilineTextAlignment(.center)
                     .focused($fieldFocused)
                     .onSubmit(call)
-                    .onChange(of: number) { _, value in
-                        let cleaned = Self.cleaned(value)
-                        if cleaned != value { number = cleaned }
+                    .onChange(of: model.number) { _, value in
+                        let cleaned = DialerModel.cleaned(value)
+                        if cleaned != value { model.number = cleaned }
                     }
-                if !number.isEmpty {
+                if !model.number.isEmpty {
                     Button {
-                        number.removeLast()
+                        model.number.removeLast()
                     } label: {
                         Image(systemName: "delete.left").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Delete")
                 }
+                Button {
+                    model.showsContacts.toggle()
+                } label: {
+                    Image(systemName: model.showsContacts ? "circle.grid.3x3.fill" : "person.crop.circle")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(model.showsContacts ? "Show the keypad" : "Pick from the phone's contacts")
+                .accessibilityLabel(model.showsContacts ? "Keypad" : "Contacts")
             }
             .padding(.horizontal, 6)
 
-            Keypad { digit in number.append(digit) }
+            if model.showsContacts {
+                DialerContactsList(contacts: manager.dialerContacts()) { number in
+                    model.number = DialerModel.cleaned(number)
+                    model.showsContacts = false
+                }
+            } else {
+                Keypad { digit in model.number.append(digit) }
+            }
 
             VStack(spacing: 4) {
                 CircleButton(symbol: "phone.fill", tint: .green, help: "Call", action: call)
@@ -310,17 +355,58 @@ private struct DialerView: View {
         .onAppear { fieldFocused = true }
     }
 
-    private var canCall: Bool { manager.canDial && number.contains(where: \.isNumber) }
+    private var canCall: Bool { manager.canDial && model.number.contains(where: \.isNumber) }
 
     private func call() {
         guard canCall else { return }
-        manager.dial(number)
+        manager.dial(model.number)
         onDone()
     }
+}
 
-    /// Digits, + * # and nothing else, so a pasted "(555) 010-9999" becomes "5550109999"
-    private static func cleaned(_ value: String) -> String {
-        String(value.filter { $0.isNumber || "+*#".contains($0) })
+/// The phone's contacts, searchable by name or number; picking one fills its number into the dialer
+private struct DialerContactsList: View {
+    let contacts: [CallManager.DialerContact]
+    let onPick: (String) -> Void
+    @State private var query = ""
+
+    var body: some View {
+        VStack(spacing: 8) {
+            TextField("Search contacts", text: $query)
+                .textFieldStyle(.roundedBorder)
+            if contacts.isEmpty {
+                Text("No contacts from the phone yet. Turn on contacts sync for it in KDE Connect.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(matches) { contact in
+                    Button {
+                        onPick(contact.number)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(contact.name).lineLimit(1)
+                            Text(contact.number).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .listStyle(.plain)
+            }
+        }
+        .frame(height: 250)
+    }
+
+    private var matches: [CallManager.DialerContact] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return Array(contacts.prefix(200)) }
+        let digits = DialerModel.cleaned(q)
+        return Array(contacts.filter {
+            $0.name.localizedCaseInsensitiveContains(q) || (!digits.isEmpty && $0.id.contains(digits))
+        }.prefix(200))
     }
 }
 
