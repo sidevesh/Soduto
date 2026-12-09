@@ -105,9 +105,9 @@ final class CallWindows {
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
-            window.contentMinSize = NSSize(width: 340, height: 420)
-            window.setContentSize(NSSize(width: 380, height: 560))
-            window.setFrameAutosaveName("SodutoPhoneWindow")
+            window.contentMinSize = NSSize(width: 640, height: 420)
+            window.setContentSize(NSSize(width: 780, height: 560))
+            window.setFrameAutosaveName("SodutoPhoneWindow2")
             window.center()
             phoneWindow = window
         }
@@ -312,22 +312,29 @@ private struct PhoneView: View {
     @ObservedObject var history: CallHistory
     @State private var query = ""
     @State private var missedOnly = false
+    @State private var selection: PhoneSelection?
 
+    /// Like the Phone app on a Mac: the list of calls on the left, the selected person on the right
     var body: some View {
         ZStack(alignment: .top) {
-            VStack(spacing: 0) {
-                list
-                if !manager.isHandlingCalls {
-                    Divider()
-                    Text(manager.statusDescription)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .padding(8)
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    list
+                    if !manager.isHandlingCalls {
+                        Divider()
+                        Text(manager.statusDescription)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(8)
+                    }
                 }
+                .frame(width: 320)
+                Divider()
+                CallDetail(manager: manager, selection: selection, records: manager.phoneHistory ?? history.records)
             }
             topBar
         }
-        .frame(minWidth: 340, minHeight: 420)
+        .frame(minWidth: 640, minHeight: 420)
         .onAppear { manager.refreshPhoneHistory() }
     }
 
@@ -447,17 +454,22 @@ private struct PhoneView: View {
     }
 
     private var list: some View {
-        List {
+        let labels = manager.numberLabels()
+        return List {
             if let typedNumber {
                 CallRow(title: typedNumber, subtitle: "Call this number", icon: nil, name: nil, missed: false,
-                        date: nil, canCall: manager.canDial) { manager.dial(typedNumber) }
+                        date: nil, canCall: manager.canDial, selected: selection?.number == typedNumber,
+                        select: { selection = PhoneSelection(name: nil, number: typedNumber) },
+                        call: { manager.dial(typedNumber) })
             }
             let contacts = contactMatches
             if !contacts.isEmpty {
                 Section {
                     ForEach(contacts) { contact in
-                        CallRow(title: contact.name, subtitle: contact.number, icon: nil, name: contact.name, missed: false,
-                                date: nil, canCall: manager.canDial) { manager.dial(contact.number) }
+                        CallRow(title: contact.name, subtitle: contact.label ?? "phone", icon: nil, name: contact.name, missed: false,
+                                date: nil, canCall: manager.canDial, selected: selection == PhoneSelection(name: contact.name, number: contact.number),
+                                select: { selection = PhoneSelection(name: contact.name, number: contact.number) },
+                                call: { manager.dial(contact.number) })
                     }
                 } header: {
                     sectionTitle("Contacts")
@@ -476,14 +488,15 @@ private struct PhoneView: View {
                 } else {
                     ForEach(records) { record in
                         CallRow(title: record.name ?? record.number ?? "Unknown Caller",
-                                subtitle: subtitle(for: record),
+                                subtitle: subtitle(for: record, labels: labels),
                                 icon: record.kind == .outgoing ? "arrow.up.right" : "arrow.down.left",
                                 name: record.name,
                                 missed: record.kind == .missed || record.kind == .declined,
                                 date: record.date,
-                                canCall: manager.canDial && record.number != nil) {
-                            if let number = record.number { manager.dial(number) }
-                        }
+                                canCall: manager.canDial && record.number != nil,
+                                selected: selection == PhoneSelection(name: record.name, number: record.number),
+                                select: { selection = PhoneSelection(name: record.name, number: record.number) },
+                                call: { if let number = record.number { manager.dial(number) } })
                         .contextMenu {
                             Button("Call") { if let number = record.number { manager.dial(number) } }
                                 .disabled(!manager.canDial || record.number == nil)
@@ -513,17 +526,10 @@ private struct PhoneView: View {
             : "No recent calls.\nCalls you make or take on this Mac show up here."
     }
 
-    /// The line under the name: what the call was, and the number when the name is shown
-    private func subtitle(for record: CallRecord) -> String {
-        let label: String
-        switch record.kind {
-        case .missed: label = "Missed"
-        case .declined: label = "Declined"
-        case .incoming: label = "Incoming"
-        case .outgoing: label = "Outgoing"
-        }
-        if record.name != nil, let number = record.number { return "\(label) · \(number)" }
-        return label
+    /// The line under the name: the kind of number, as in the Phone app ("mobile", "home", "work")
+    private func subtitle(for record: CallRecord, labels: [String: String]) -> String {
+        guard let number = record.number else { return "phone" }
+        return labels[CallDetail.key(number)] ?? "phone"
     }
 }
 
@@ -537,18 +543,20 @@ private struct CallRow: View {
     let missed: Bool
     let date: Date?
     let canCall: Bool
+    let selected: Bool
+    let select: () -> Void
     let call: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            RowAvatar(name: name)
-            VStack(alignment: .leading, spacing: 1) {
+            RowAvatar(name: name, size: 36)
+            VStack(alignment: .leading, spacing: 0) {
                 Text(title)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(missed ? Color.red : Color.primary)
                     .lineLimit(1)
-                HStack(spacing: 4) {
-                    if let icon { Image(systemName: icon).font(.system(size: 10, weight: .semibold)) }
+                HStack(spacing: 3) {
+                    if let icon { Image(systemName: icon).font(.system(size: 9, weight: .semibold)) }
                     Text(subtitle).lineLimit(1)
                 }
                 .font(.system(size: 12))
@@ -562,9 +570,9 @@ private struct CallRow: View {
             }
             Button(action: call) {
                 Image(systemName: "phone.fill")
-                    .font(.system(size: 13))
+                    .font(.system(size: 12))
                     .foregroundStyle(canCall ? Color.blue : Color.secondary)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 30, height: 30)
                     .background(Circle().fill(Color.primary.opacity(0.07)))
             }
             .buttonStyle(.plain)
@@ -572,9 +580,15 @@ private struct CallRow: View {
             .help("Call")
             .accessibilityLabel("Call \(title)")
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { if canCall { call() } }
+        .onTapGesture(perform: select)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selected ? Color.primary.opacity(0.09) : Color.clear)
+                .padding(.horizontal, 4)
+        )
     }
 
     /// The time for today's calls, the date for older ones
@@ -585,21 +599,148 @@ private struct CallRow: View {
     }
 }
 
-/// The blue-violet monogram circle of Contacts in the Phone app (a person for an unnamed caller)
-private struct RowAvatar: View {
-    let name: String?
+/// Who is shown on the right of the Phone window
+struct PhoneSelection: Equatable {
+    var name: String?
+    var number: String?
+}
+
+/// The right-hand column of the Phone window: the selected person large on a blue-violet backdrop, a Call
+/// button, and that person's calls
+private struct CallDetail: View {
+    @ObservedObject var manager: CallManager
+    let selection: PhoneSelection?
+    let records: [CallRecord]
+
+    /// How numbers are compared: their last ten digits, like the contacts index
+    static func key(_ number: String) -> String {
+        String(DialerModel.cleaned(number).filter(\.isNumber).suffix(10))
+    }
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.66, green: 0.71, blue: 0.88), Color(red: 0.47, green: 0.52, blue: 0.79)],
+            LinearGradient(colors: [Color(red: 0.75, green: 0.81, blue: 0.94), Color(red: 0.55, green: 0.61, blue: 0.85)],
                            startPoint: .top, endPoint: .bottom)
-            if let initials {
-                Text(initials).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+            if let selection {
+                details(for: selection)
             } else {
-                Image(systemName: "person.fill").font(.system(size: 16)).foregroundStyle(.white)
+                Text("No Call Selected")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
             }
         }
-        .frame(width: 38, height: 38)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func calls(for selection: PhoneSelection) -> [CallRecord] {
+        guard let number = selection.number else { return [] }
+        let wanted = Self.key(number)
+        return records.filter { $0.number.map(Self.key) == wanted }
+    }
+
+    private func details(for selection: PhoneSelection) -> some View {
+        let theirCalls = calls(for: selection)
+        let canCall = manager.canDial && selection.number != nil
+        return VStack(spacing: 14) {
+            Spacer(minLength: 64)
+            RowAvatar(name: selection.name, size: 96, translucent: true)
+            Text(selection.name ?? selection.number ?? "Unknown Caller")
+                .font(.system(size: 30, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            if selection.name != nil, let number = selection.number {
+                Text(number).font(.system(size: 14)).foregroundStyle(.white.opacity(0.85))
+            }
+            Button {
+                if let number = selection.number { manager.dial(number) }
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "phone.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(Circle().fill(Color.white.opacity(0.25)))
+                    Text("Call").font(.system(size: 11)).foregroundStyle(.white)
+                }
+                .opacity(canCall ? 1 : 0.5)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canCall)
+            .accessibilityLabel("Call")
+            Spacer(minLength: 10)
+            if !theirCalls.isEmpty { historyCard(theirCalls) }
+        }
+        .padding(20)
+    }
+
+    private func historyCard(_ calls: [CallRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Call History")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+            ForEach(Array(calls.prefix(6))) { record in
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(Self.title(record))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(record.kind == .missed || record.kind == .declined ? Color(red: 1, green: 0.8, blue: 0.8) : .white)
+                        if let duration = Self.duration(record.duration) {
+                            Text(duration).font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
+                        }
+                    }
+                    Spacer()
+                    Text(record.date.formatted(date: .abbreviated, time: .shortened))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private static func title(_ record: CallRecord) -> String {
+        switch record.kind {
+        case .missed: return "Missed Call"
+        case .declined: return "Declined Call"
+        case .incoming: return "Incoming Call"
+        case .outgoing: return "Outgoing Call"
+        }
+    }
+
+    private static func duration(_ seconds: TimeInterval?) -> String? {
+        guard let seconds, seconds >= 1 else { return nil }
+        let whole = Int(seconds)
+        if whole >= 3600 { return "\(whole / 3600) hr \((whole % 3600) / 60) min" }
+        if whole >= 60 { return whole / 60 == 1 ? "1 minute" : "\(whole / 60) minutes" }
+        return whole == 1 ? "1 second" : "\(whole) seconds"
+    }
+}
+
+/// The blue-violet monogram circle of Contacts in the Phone app (a person for an unnamed caller)
+private struct RowAvatar: View {
+    let name: String?
+    var size: CGFloat = 36
+    /// A milky white circle, for use on the blue-violet backdrop
+    var translucent = false
+
+    var body: some View {
+        ZStack {
+            if translucent {
+                Color.white.opacity(0.28)
+            } else {
+                LinearGradient(colors: [Color(red: 0.66, green: 0.71, blue: 0.88), Color(red: 0.47, green: 0.52, blue: 0.79)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            if let initials {
+                Text(initials).font(.system(size: size * 0.38, weight: .semibold)).foregroundStyle(.white)
+            } else {
+                Image(systemName: "person.fill").font(.system(size: size * 0.45)).foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityHidden(true)
     }
@@ -642,9 +783,9 @@ private struct KeypadPopover: View {
             }
             .padding(.horizontal, 4)
 
-            Keypad(size: 64) { digit in model.number.append(digit) }
+            Keypad(size: 72) { digit in model.number.append(digit) }
 
-            CircleButton(symbol: "phone.fill", tint: Color(red: 0.16, green: 0.80, blue: 0.25), help: "Call", size: 64, action: call)
+            CircleButton(symbol: "phone.fill", tint: Color(red: 0.16, green: 0.80, blue: 0.25), help: "Call", size: 72, action: call)
                 .opacity(canCall ? 1 : 0.4)
                 .disabled(!canCall)
 
@@ -654,8 +795,9 @@ private struct KeypadPopover: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(20)
-        .frame(width: 300)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 26)
+        .frame(width: 340)
         .onAppear { fieldFocused = true }
     }
 

@@ -390,11 +390,30 @@ final class CallManager: ObservableObject {
         let id: String
         let name: String
         let number: String
+        /// "mobile", "home" or "work"
+        let label: String?
     }
 
     /// The phone's synced contacts that have a number, by name, for picking someone to call. (Contacts
     /// from this Mac are left out: the index only keeps the last digits of each number, which is no
     /// good for dialing.)
+    /// "mobile", "home" or "work" for each phone-contact number (keyed like `VCard.PhoneNumber.normalized`),
+    /// the label the Phone app shows under a name
+    func numberLabels() -> [String: String] {
+        guard let contacts = AppDelegate.shared().serviceManager.service(ofType: ContactsService.self),
+              let device = phoneDevice() else { return [:] }
+        var labels: [String: String] = [:]
+        for card in contacts.allPhoneContacts(deviceId: device.id) {
+            for phone in card.phoneNumbers where !phone.normalized.isEmpty && labels[phone.normalized] == nil {
+                let types = phone.types
+                labels[phone.normalized] = types.contains { $0.contains("cell") || $0.contains("mobile") } ? "mobile"
+                    : types.contains("home") ? "home"
+                    : types.contains("work") ? "work" : "phone"
+            }
+        }
+        return labels
+    }
+
     func dialerContacts() -> [DialerContact] {
         guard let contacts = AppDelegate.shared().serviceManager.service(ofType: ContactsService.self),
               let device = phoneDevice() else { return [] }
@@ -403,7 +422,11 @@ final class CallManager: ObservableObject {
         for card in contacts.allPhoneContacts(deviceId: device.id) {
             guard let name = card.displayName else { continue }
             for phone in card.phoneNumbers where !phone.normalized.isEmpty && seen.insert(phone.normalized).inserted {
-                result.append(DialerContact(id: phone.normalized, name: name, number: phone.raw))
+                let types = phone.types
+                let label = types.contains { $0.contains("cell") || $0.contains("mobile") } ? "mobile"
+                    : types.contains("home") ? "home"
+                    : types.contains("work") ? "work" : "phone"
+                result.append(DialerContact(id: phone.normalized, name: name, number: phone.raw, label: label))
             }
         }
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
