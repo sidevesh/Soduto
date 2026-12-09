@@ -121,6 +121,10 @@ public class StatusBarMenuController: NSObject, NSWindowDelegate, NSMenuDelegate
     
     // MARK: Calls
 
+    @objc private func openPhone(_ sender: Any?) {
+        MainActor.assumeIsolated { CallWindows.shared.showPhone(section: .recents) }
+    }
+
     @objc private func openDialer(_ sender: Any?) {
         MainActor.assumeIsolated { CallWindows.shared.showDialer() }
     }
@@ -174,6 +178,7 @@ public class StatusBarMenuController: NSObject, NSWindowDelegate, NSMenuDelegate
         } else if case .off = manager.connectionStatus {
             add(NSLocalizedString("Turn On Phone Calls…", comment: "Call menu"), #selector(openCallsSettings(_:)))
         } else {
+            add(NSLocalizedString("Open Phone…", comment: "Call menu"), #selector(openPhone(_:)))
             add(NSLocalizedString("Call a Number…", comment: "Call menu"), #selector(openDialer(_:)), enabled: manager.canDial)
         }
 

@@ -19,8 +19,8 @@ final class CallWindows {
 
     private var incomingPanel: NSPanel?
     private var inCallPanel: NSPanel?
-    private var dialerWindow: NSWindow?
-    private let dialerModel = DialerModel()
+    private var phoneWindow: NSWindow?
+    private let phoneModel = DialerModel()
 
     // MARK: Incoming
 
@@ -88,39 +88,33 @@ final class CallWindows {
         Self.fadeOut(panel)
     }
 
-    // MARK: Dialer
+    // MARK: Phone window
 
-    /// A small window to type or paste a number and call it from the phone, audio on this Mac
-    func showDialer(prefill: String? = nil) {
+    /// The Phone window: Recents, Contacts and a Keypad for calling from the phone with the audio on this Mac
+    func showPhone(section: PhoneSection? = nil, prefill: String? = nil) {
+        if let section { phoneModel.section = section }
         if let prefill {
-            dialerModel.number = DialerModel.cleaned(prefill)
-            dialerModel.showsContacts = false
+            phoneModel.number = DialerModel.cleaned(prefill)
+            phoneModel.section = .keypad
         }
-        if let window = dialerWindow {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
-            return
+        if phoneWindow == nil {
+            let controller = NSHostingController(rootView: PhoneView(manager: .shared, model: phoneModel, history: .shared))
+            controller.sizingOptions = [.preferredContentSize]
+            let window = NSWindow(contentViewController: controller)
+            window.title = "Phone"
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.isReleasedWhenClosed = false
+            window.setFrameAutosaveName("SodutoPhone")
+            window.center()
+            phoneWindow = window
         }
-        let controller = NSHostingController(rootView: DialerView(manager: .shared, model: dialerModel) { [weak self] in
-            self?.hideDialer()
-        })
-        controller.sizingOptions = [.preferredContentSize]
-        let window = NSWindow(contentViewController: controller)
-        window.title = "Call a Number"
-        window.styleMask = [.titled, .closable]
-        window.isReleasedWhenClosed = false
-        window.level = .floating
-        window.center()
         NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        dialerWindow = window
+        phoneWindow?.makeKeyAndOrderFront(nil)
     }
 
-    func hideDialer() {
-        dialerWindow?.close()
-        dialerWindow = nil
-        dialerModel.number = ""
-        dialerModel.showsContacts = false
+    /// The keypad, opened by "Call a Number…" and tel: links
+    func showDialer(prefill: String? = nil) {
+        showPhone(section: .keypad, prefill: prefill)
     }
 
     /// The number in a tel: link ("tel:+1-555-010-9999;phone-context=..." gives "+15550109999"), or nil
@@ -278,11 +272,19 @@ private struct InCallView: View {
 
 // MARK: - Dialer
 
-/// What the dialer window shows, shared so a tel: link can fill the number into a window that is already open
+enum PhoneSection: String, CaseIterable, Identifiable {
+    case recents = "Recents"
+    case contacts = "Contacts"
+    case keypad = "Keypad"
+
+    var id: String { rawValue }
+}
+
+/// What the Phone window shows, shared so a tel: link can fill a number into a window that is already open
 @MainActor
 final class DialerModel: ObservableObject {
     @Published var number = ""
-    @Published var showsContacts = false
+    @Published var section: PhoneSection = .recents
 
     /// Digits, + * # and nothing else, so a pasted "(555) 010-9999" becomes "5550109999"
     nonisolated static func cleaned(_ value: String) -> String {
@@ -290,10 +292,189 @@ final class DialerModel: ObservableObject {
     }
 }
 
-private struct DialerView: View {
+private struct PhoneView: View {
     @ObservedObject var manager: CallManager
     @ObservedObject var model: DialerModel
-    let onDone: () -> Void
+    @ObservedObject var history: CallHistory
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $model.section) {
+                ForEach(PhoneSection.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(12)
+
+            Divider()
+
+            Group {
+                switch model.section {
+                case .recents: RecentsPage(manager: manager, history: history)
+                case .contacts: ContactsPage(manager: manager)
+                case .keypad: KeypadPage(manager: manager, model: model)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if !manager.isHandlingCalls {
+                Divider()
+                Text(manager.statusDescription)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+            }
+        }
+        .frame(width: 340, height: 500)
+    }
+}
+
+// MARK: Recents
+
+private struct RecentsPage: View {
+    @ObservedObject var manager: CallManager
+    @ObservedObject var history: CallHistory
+
+    var body: some View {
+        if history.records.isEmpty {
+            Text("No recent calls.\nCalls you make or take on this Mac show up here.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(24)
+        } else {
+            VStack(spacing: 0) {
+                List(history.records) { record in
+                    RecentRow(record: record, canCall: manager.canDial && record.number != nil) {
+                        if let number = record.number { manager.dial(number) }
+                    }
+                    .contextMenu {
+                        Button("Call") { if let number = record.number { manager.dial(number) } }
+                            .disabled(!manager.canDial || record.number == nil)
+                        Button("Delete") { history.remove(record) }
+                    }
+                }
+                .listStyle(.plain)
+                Divider()
+                Button("Remove All Recents") { history.removeAll() }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11))
+                    .padding(8)
+            }
+        }
+    }
+}
+
+private struct RecentRow: View {
+    let record: CallRecord
+    let canCall: Bool
+    let call: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            CallerAvatar(name: record.name, photo: nil, size: 32)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(record.name ?? record.number ?? "Unknown")
+                    .foregroundStyle(record.kind == .missed ? Color.red : Color.primary)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Image(systemName: record.kind == .outgoing ? "phone.arrow.up.right" : "phone.arrow.down.left")
+                    Text(subtitle).lineLimit(1)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            Text(record.date, format: .dateTime.month(.abbreviated).day().hour().minute())
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Button(action: call) {
+                Image(systemName: "phone.fill").foregroundStyle(canCall ? Color.green : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canCall)
+            .help("Call")
+            .accessibilityLabel("Call")
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { if canCall { call() } }
+    }
+
+    private var subtitle: String {
+        var parts: [String] = [record.kind == .missed ? "Missed" : record.kind == .incoming ? "Incoming" : "Outgoing"]
+        if record.name != nil, let number = record.number { parts.append(number) }
+        if let duration = record.duration {
+            let seconds = max(0, Int(duration))
+            parts.append(seconds >= 60 ? "\(seconds / 60) min" : "\(seconds) sec")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: Contacts
+
+private struct ContactsPage: View {
+    @ObservedObject var manager: CallManager
+    @State private var query = ""
+
+    var body: some View {
+        VStack(spacing: 8) {
+            TextField("Search contacts", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .padding([.horizontal, .top], 12)
+            let contacts = matches
+            if contacts.isEmpty {
+                Text(query.isEmpty
+                     ? "No contacts from the phone yet. Turn on contacts sync for it in KDE Connect."
+                     : "No contacts match.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(24)
+                    .frame(maxHeight: .infinity)
+            } else {
+                List(contacts) { contact in
+                    HStack(spacing: 10) {
+                        CallerAvatar(name: contact.name, photo: nil, size: 32)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(contact.name).lineLimit(1)
+                            Text(contact.number).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 6)
+                        Button {
+                            manager.dial(contact.number)
+                        } label: {
+                            Image(systemName: "phone.fill").foregroundStyle(manager.canDial ? Color.green : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!manager.canDial)
+                        .help("Call")
+                        .accessibilityLabel("Call \(contact.name)")
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { manager.dial(contact.number) }
+                }
+                .listStyle(.plain)
+            }
+        }
+    }
+
+    private var matches: [CallManager.DialerContact] {
+        let all = manager.dialerContacts()
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return Array(all.prefix(300)) }
+        let digits = DialerModel.cleaned(q)
+        return Array(all.filter {
+            $0.name.localizedCaseInsensitiveContains(q) || (!digits.isEmpty && $0.id.contains(digits))
+        }.prefix(300))
+    }
+}
+
+// MARK: Keypad
+
+private struct KeypadPage: View {
+    @ObservedObject var manager: CallManager
+    @ObservedObject var model: DialerModel
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
@@ -301,7 +482,7 @@ private struct DialerView: View {
             HStack(spacing: 8) {
                 TextField("Phone number", text: $model.number)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 22, weight: .light).monospacedDigit())
+                    .font(.system(size: 24, weight: .light).monospacedDigit())
                     .multilineTextAlignment(.center)
                     .focused($fieldFocused)
                     .onSubmit(call)
@@ -318,40 +499,23 @@ private struct DialerView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Delete")
                 }
-                Button {
-                    model.showsContacts.toggle()
-                } label: {
-                    Image(systemName: model.showsContacts ? "circle.grid.3x3.fill" : "person.crop.circle")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help(model.showsContacts ? "Show the keypad" : "Pick from the phone's contacts")
-                .accessibilityLabel(model.showsContacts ? "Keypad" : "Contacts")
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
 
-            if model.showsContacts {
-                DialerContactsList(contacts: manager.dialerContacts()) { number in
-                    model.number = DialerModel.cleaned(number)
-                    model.showsContacts = false
-                }
-            } else {
-                Keypad { digit in model.number.append(digit) }
-            }
+            Keypad { digit in model.number.append(digit) }
 
-            VStack(spacing: 4) {
-                CircleButton(symbol: "phone.fill", tint: .green, help: "Call", action: call)
-                    .opacity(canCall ? 1 : 0.4)
-                    .disabled(!canCall)
-                if !manager.canDial {
-                    Text(manager.call == nil ? manager.statusDescription : "Already on a call")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+            CircleButton(symbol: "phone.fill", tint: .green, help: "Call", action: call)
+                .opacity(canCall ? 1 : 0.4)
+                .disabled(!canCall)
+
+            if manager.call != nil {
+                Text("Already on a call")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
+            Spacer(minLength: 0)
         }
-        .padding(20)
-        .frame(width: 270)
         .onAppear { fieldFocused = true }
     }
 
@@ -360,53 +524,7 @@ private struct DialerView: View {
     private func call() {
         guard canCall else { return }
         manager.dial(model.number)
-        onDone()
-    }
-}
-
-/// The phone's contacts, searchable by name or number; picking one fills its number into the dialer
-private struct DialerContactsList: View {
-    let contacts: [CallManager.DialerContact]
-    let onPick: (String) -> Void
-    @State private var query = ""
-
-    var body: some View {
-        VStack(spacing: 8) {
-            TextField("Search contacts", text: $query)
-                .textFieldStyle(.roundedBorder)
-            if contacts.isEmpty {
-                Text("No contacts from the phone yet. Turn on contacts sync for it in KDE Connect.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(matches) { contact in
-                    Button {
-                        onPick(contact.number)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(contact.name).lineLimit(1)
-                            Text(contact.number).font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .listStyle(.plain)
-            }
-        }
-        .frame(height: 250)
-    }
-
-    private var matches: [CallManager.DialerContact] {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return Array(contacts.prefix(200)) }
-        let digits = DialerModel.cleaned(q)
-        return Array(contacts.filter {
-            $0.name.localizedCaseInsensitiveContains(q) || (!digits.isEmpty && $0.id.contains(digits))
-        }.prefix(200))
+        model.number = ""
     }
 }
 

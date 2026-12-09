@@ -40,6 +40,8 @@ final class CallManager: ObservableObject {
         var isHere: Bool
         var isMuted = false
         var audioOnMac = true
+        /// Rang us (as opposed to placed from the phone or this Mac)
+        var isIncoming = false
     }
 
     enum ConnectionStatus: Equatable {
@@ -282,7 +284,7 @@ final class CallManager: ObservableObject {
             endCallUI()
         case .incoming(let number):
             if call == nil {
-                call = Call(number: number, phase: .incoming, startedAt: nil, isHere: false)
+                call = Call(number: number, phase: .incoming, startedAt: nil, isHere: false, isIncoming: true)
                 callerName = nil
                 callerPhoto = nil
                 CallWindows.shared.showIncoming()
@@ -323,6 +325,7 @@ final class CallManager: ObservableObject {
     }
 
     private func endCallUI() {
+        if let call { CallHistory.shared.record(call, name: callerName) }
         ringer.stop()
         if call?.isMuted == true {
             microphone.setMuted(false)
@@ -593,5 +596,68 @@ final class BluetoothConnectWatcher: NSObject, @unchecked Sendable {
         guard let address = device.addressString else { return }
         let onConnect = self.onConnect
         DispatchQueue.main.async { onConnect?(address) }
+    }
+}
+
+
+// MARK: - Recent calls
+
+/// One call this Mac saw, for the Recents list in the Phone window
+struct CallRecord: Codable, Identifiable, Equatable {
+    enum Kind: String, Codable {
+        case incoming, outgoing, missed
+    }
+
+    var id = UUID()
+    var number: String?
+    var name: String?
+    var kind: Kind
+    var date: Date
+    /// How long the call was connected, for calls that were
+    var duration: TimeInterval?
+}
+
+/// The calls seen while this Mac was connected to the phone as its hands-free device. Bluetooth hands-free
+/// gives no call history of its own, so calls made or taken on the phone while it wasn't connected are missing.
+@MainActor
+final class CallHistory: ObservableObject {
+    static let shared = CallHistory()
+
+    @Published private(set) var records: [CallRecord] = []
+
+    private static let defaultsKey = "CallHistory"
+    private static let limit = 100
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+           let saved = try? JSONDecoder().decode([CallRecord].self, from: data) {
+            records = saved
+        }
+    }
+
+    /// Notes a call that has just ended
+    func record(_ call: CallManager.Call, name: String?) {
+        let connected = call.phase == .active
+        let kind: CallRecord.Kind = call.isIncoming ? (connected ? .incoming : .missed) : .outgoing
+        let duration = connected ? call.startedAt.map { Date().timeIntervalSince($0) } : nil
+        records.insert(CallRecord(number: call.number, name: name, kind: kind, date: Date(), duration: duration), at: 0)
+        if records.count > Self.limit { records.removeLast(records.count - Self.limit) }
+        save()
+    }
+
+    func remove(_ record: CallRecord) {
+        records.removeAll { $0.id == record.id }
+        save()
+    }
+
+    func removeAll() {
+        records = []
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(records) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
     }
 }
