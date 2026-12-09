@@ -93,6 +93,7 @@ final class CallWindows {
     /// The Phone window: Recents, Contacts and a Keypad for calling from the phone with the audio on this Mac
     func showPhone(section: PhoneSection? = nil, prefill: String? = nil) {
         if let section { phoneModel.section = section }
+        CallManager.shared.refreshPhoneHistory()
         if let prefill {
             phoneModel.number = DialerModel.cleaned(prefill)
             phoneModel.section = .keypad
@@ -316,6 +317,9 @@ private struct PhoneView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: model.section) { _, section in
+                if section == .recents { manager.refreshPhoneHistory() }
+            }
 
             if !manager.isHandlingCalls {
                 Divider()
@@ -335,31 +339,43 @@ private struct RecentsPage: View {
     @ObservedObject var manager: CallManager
     @ObservedObject var history: CallHistory
 
+    /// The phone's own call log when it can give one, otherwise what this Mac saw itself
+    private var fromPhone: Bool { manager.phoneHistory != nil }
+    private var records: [CallRecord] { manager.phoneHistory ?? history.records }
+
     var body: some View {
-        if history.records.isEmpty {
-            Text("No recent calls.\nCalls you make or take on this Mac show up here.")
+        if records.isEmpty {
+            Text(fromPhone ? "The phone's call history is empty."
+                 : "No recent calls.\nCalls you make or take on this Mac show up here.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(24)
         } else {
             VStack(spacing: 0) {
-                List(history.records) { record in
+                List(records) { record in
                     RecentRow(record: record, canCall: manager.canDial && record.number != nil) {
                         if let number = record.number { manager.dial(number) }
                     }
                     .contextMenu {
                         Button("Call") { if let number = record.number { manager.dial(number) } }
                             .disabled(!manager.canDial || record.number == nil)
-                        Button("Delete") { history.remove(record) }
+                        if !fromPhone { Button("Delete") { history.remove(record) } }
                     }
                 }
                 .listStyle(.plain)
                 Divider()
-                Button("Remove All Recents") { history.removeAll() }
-                    .buttonStyle(.link)
-                    .font(.system(size: 11))
-                    .padding(8)
+                if fromPhone {
+                    Text("The phone's call history")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                } else {
+                    Button("Remove All Recents") { history.removeAll() }
+                        .buttonStyle(.link)
+                        .font(.system(size: 11))
+                        .padding(8)
+                }
             }
         }
     }
@@ -375,7 +391,7 @@ private struct RecentRow: View {
             CallerAvatar(name: record.name, photo: nil, size: 32)
             VStack(alignment: .leading, spacing: 1) {
                 Text(record.name ?? record.number ?? "Unknown")
-                    .foregroundStyle(record.kind == .missed ? Color.red : Color.primary)
+                    .foregroundStyle(record.kind == .missed || record.kind == .declined ? Color.red : Color.primary)
                     .lineLimit(1)
                 HStack(spacing: 4) {
                     Image(systemName: record.kind == .outgoing ? "phone.arrow.up.right" : "phone.arrow.down.left")
@@ -401,7 +417,14 @@ private struct RecentRow: View {
     }
 
     private var subtitle: String {
-        var parts: [String] = [record.kind == .missed ? "Missed" : record.kind == .incoming ? "Incoming" : "Outgoing"]
+        let label: String
+        switch record.kind {
+        case .missed: label = "Missed"
+        case .declined: label = "Declined"
+        case .incoming: label = "Incoming"
+        case .outgoing: label = "Outgoing"
+        }
+        var parts: [String] = [label]
         if record.name != nil, let number = record.number { parts.append(number) }
         if let duration = record.duration {
             let seconds = max(0, Int(duration))

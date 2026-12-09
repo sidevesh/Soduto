@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import Combine
 import CoreAudio
 import CoreBluetooth
 import IOBluetooth
@@ -60,6 +61,9 @@ final class CallManager: ObservableObject {
     @Published private(set) var connectionStatus: ConnectionStatus = .off
     @Published private(set) var callerName: String?
     @Published private(set) var callerPhoto: NSImage?
+    /// The phone's own call log, when it can give one (the Soduto Android app can; stock KDE Connect can't),
+    /// newest first. nil means "not available": the Phone window then lists the calls this Mac saw itself.
+    @Published private(set) var phoneHistory: [CallRecord]?
 
     /// True while this Mac is connected as the phone's hands-free device
     var isHandlingCalls: Bool {
@@ -90,6 +94,7 @@ final class CallManager: ObservableObject {
     private var phoneSearchTimer: Timer?
     private let connectWatcher = BluetoothConnectWatcher()
     private var defaultsObserver: NSObjectProtocol?
+    private var callLogObserver: AnyCancellable?
     private var runningAddress: String?
 
     private init() {
@@ -108,6 +113,7 @@ final class CallManager: ObservableObject {
             MainActor.assumeIsolated { self?.phoneDidConnect(address: address) }
         }
         CallTouchBar.shared.start()
+        observePhoneHistory()
         update()
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
@@ -325,7 +331,13 @@ final class CallManager: ObservableObject {
     }
 
     private func endCallUI() {
-        if let call { CallHistory.shared.record(call, name: callerName) }
+        if let call {
+            CallHistory.shared.record(call, name: callerName)
+            // The phone writes the call to its log a moment after it ends
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                MainActor.assumeIsolated { self?.refreshPhoneHistory() }
+            }
+        }
         ringer.stop()
         if call?.isMuted == true {
             microphone.setMuted(false)
@@ -335,6 +347,35 @@ final class CallManager: ObservableObject {
         callerPhoto = nil
         CallWindows.shared.hideIncoming()
         CallWindows.shared.hideInCall()
+    }
+
+    // MARK: Phone call history
+
+    private func observePhoneHistory() {
+        guard callLogObserver == nil,
+              let service = AppDelegate.shared().serviceManager.service(ofType: CallLogService.self) else { return }
+        callLogObserver = service.$entries.combineLatest(service.$supportedDevices)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePhoneHistory() }
+            }
+    }
+
+    private func updatePhoneHistory() {
+        guard let service = AppDelegate.shared().serviceManager.service(ofType: CallLogService.self),
+              let device = phoneDevice(), service.isSupported(by: device) else {
+            phoneHistory = nil
+            return
+        }
+        // An empty list until the phone has answered
+        phoneHistory = (service.entries[device.id] ?? []).map(CallRecord.init)
+    }
+
+    /// Asks the phone for its call log again (does nothing when it can't give one)
+    func refreshPhoneHistory() {
+        guard let service = AppDelegate.shared().serviceManager.service(ofType: CallLogService.self),
+              let device = phoneDevice(), service.isSupported(by: device) else { return }
+        service.requestHistory(for: device)
     }
 
     /// The KDE Connect device that is the phone we are connected to for calls
@@ -606,6 +647,8 @@ final class BluetoothConnectWatcher: NSObject, @unchecked Sendable {
 struct CallRecord: Codable, Identifiable, Equatable {
     enum Kind: String, Codable {
         case incoming, outgoing, missed
+        /// Turned away without answering (the phone's log tells these from missed ones)
+        case declined
     }
 
     var id = UUID()
@@ -615,6 +658,21 @@ struct CallRecord: Codable, Identifiable, Equatable {
     var date: Date
     /// How long the call was connected, for calls that were
     var duration: TimeInterval?
+}
+
+extension CallRecord {
+    /// An entry of the phone's own call log
+    init(_ entry: CallLogService.Entry) {
+        let kind: Kind
+        switch entry.kind {
+        case .incoming, .voicemail: kind = .incoming
+        case .outgoing: kind = .outgoing
+        case .missed: kind = .missed
+        case .rejected, .blocked: kind = .declined
+        }
+        self.init(number: entry.number, name: entry.name, kind: kind, date: entry.date,
+                  duration: entry.duration > 0 ? entry.duration : nil)
+    }
 }
 
 /// The calls seen while this Mac was connected to the phone as its hands-free device. Bluetooth hands-free

@@ -83,6 +83,7 @@
 		31864DD0293C3CE100334902 /* SharedUserDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31864DCE293C3CE100334902 /* SharedUserDefaults.swift */; };
 		31905C172F75F22900F259CE /* DigitizerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31905C162F75F22800F259CE /* DigitizerService.swift */; };
 		31905C192F76443300F259CE /* LockService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31905C182F76443300F259CE /* LockService.swift */; };
+		31C0A11F2FB9000100E4A33F /* CallLogService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A11E2FB9000100E4A33F /* CallLogService.swift */; };
 		31905C212F78865B00F259CE /* Icon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 31905C1F2F78865B00F259CE /* Icon.icon */; };
 		31905C222F78865B00F259CE /* Icon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 31905C1F2F78865B00F259CE /* Icon.icon */; };
 		31905C232F78865B00F259CE /* Icon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 31905C1F2F78865B00F259CE /* Icon.icon */; };
@@ -338,6 +339,7 @@
 		31864DCE293C3CE100334902 /* SharedUserDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedUserDefaults.swift; sourceTree = SOURCE_ROOT; };
 		31905C162F75F22800F259CE /* DigitizerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DigitizerService.swift; sourceTree = "<group>"; };
 		31905C182F76443300F259CE /* LockService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockService.swift; sourceTree = "<group>"; };
+		31C0A11E2FB9000100E4A33F /* CallLogService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallLogService.swift; sourceTree = "<group>"; };
 		31905C1F2F78865B00F259CE /* Icon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = Icon.icon; sourceTree = "<group>"; };
 		3190DEAA2F9D44DD00F4DFA2 /* WebcamPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebcamPreviewView.swift; sourceTree = "<group>"; };
 		31965FFE2FDF29B9003A3B77 /* NotificationThreadPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationThreadPolicy.swift; sourceTree = "<group>"; };
@@ -890,6 +892,7 @@
 			isa = PBXGroup;
 			children = (
 				84651A711E599A3C00D17601 /* BatteryService.swift */,
+				31C0A11E2FB9000100E4A33F /* CallLogService.swift */,
 				840FC2F81DEF6AF400AC4824 /* ClipboardService.swift */,
 				F8B2BB232DAFC87B00FFA284 /* ConnectivityReportService.swift */,
 				31D69A882FA7978E0086225A /* ContactsService.swift */,
@@ -1147,6 +1150,7 @@
 				31F8A6042F4A53DC00CA5A61 /* PairingView.swift in Sources */,
 				84218DC81D789BAB00C7CEBE /* DeviceListItemView.swift in Sources */,
 				31905C192F76443300F259CE /* LockService.swift in Sources */,
+				31C0A11F2FB9000100E4A33F /* CallLogService.swift in Sources */,
 				311BC2912F28697500E4A33F /* UNMutableNotificationContent+Urgency.swift in Sources */,
 				3116838A2FB9867700B1AEF8 /* ConversationDetailView.swift in Sources */,
 				F80E30722DBE0D880047D068 /* RemoteControlService.swift in Sources */,
