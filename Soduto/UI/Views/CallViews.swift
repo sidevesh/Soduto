@@ -622,7 +622,14 @@ private struct CallDetail: View {
             LinearGradient(colors: [Color(red: 0.75, green: 0.81, blue: 0.94), Color(red: 0.55, green: 0.61, blue: 0.85)],
                            startPoint: .top, endPoint: .bottom)
             if let selection {
-                details(for: selection)
+                // Scrolls when the window is too short for everything (the smallest size is 420 high)
+                GeometryReader { geometry in
+                    ScrollView {
+                        details(for: selection)
+                            .frame(minHeight: geometry.size.height, alignment: .top)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
             } else {
                 Text("No Call Selected")
                     .font(.system(size: 15, weight: .semibold))
