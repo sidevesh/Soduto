@@ -83,6 +83,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, DeviceManagerDelegate {
         self.serviceManager.add(service: RemoteControlService())
         self.serviceManager.add(service: LockService())
         self.serviceManager.add(service: CallLogService())
+        self.serviceManager.add(service: MirrorService())
         self.serviceManager.add(service: WebcamService())
         self.serviceManager.add(service: RunCommandService())
         self.serviceManager.add(service: MediaPlayerService())

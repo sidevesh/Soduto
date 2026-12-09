@@ -201,6 +201,9 @@
 		F826E6C72DB302F000E736CE /* RunCommandService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F826E6C62DB302F000E736CE /* RunCommandService.swift */; };
 		F826E6C92DB419AF00E736CE /* RunCommandsWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F826E6C82DB419AF00E736CE /* RunCommandsWindowController.swift */; };
 		F8B2BB242DAFC87B00FFA284 /* ConnectivityReportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8B2BB232DAFC87B00FFA284 /* ConnectivityReportService.swift */; };
+		31C0A1212FB9000100E4A33F /* MirrorService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A1202FB9000100E4A33F /* MirrorService.swift */; };
+		31C0A1232FB9000100E4A33F /* ScrcpyProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A1222FB9000100E4A33F /* ScrcpyProtocol.swift */; };
+		31C0A1252FB9000100E4A33F /* MirrorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A1242FB9000100E4A33F /* MirrorViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -459,6 +462,9 @@
 		F826E6C62DB302F000E736CE /* RunCommandService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunCommandService.swift; sourceTree = "<group>"; };
 		F826E6C82DB419AF00E736CE /* RunCommandsWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunCommandsWindowController.swift; sourceTree = "<group>"; };
 		F8B2BB232DAFC87B00FFA284 /* ConnectivityReportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectivityReportService.swift; sourceTree = "<group>"; };
+		31C0A1202FB9000100E4A33F /* MirrorService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorService.swift; sourceTree = "<group>"; };
+		31C0A1222FB9000100E4A33F /* ScrcpyProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrcpyProtocol.swift; sourceTree = "<group>"; };
+		31C0A1242FB9000100E4A33F /* MirrorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -658,6 +664,7 @@
 				31AB4B592F5975E000FE3DD4 /* HUDToast.swift */,
 				4063A2191C9C3EA28241EBCB /* ControlOverlay.swift */,
 				3F7A143D4E3FDFB53BD0264A /* CallViews.swift */,
+				31C0A1242FB9000100E4A33F /* MirrorViews.swift */,
 				84651A731E59F9C900D17601 /* MenuView.swift */,
 				31F8A6032F4A53DC00CA5A61 /* PairingView.swift */,
 				317F93062FABDC0D00CDC0EC /* RemoteControlView.swift */,
@@ -893,6 +900,8 @@
 			children = (
 				84651A711E599A3C00D17601 /* BatteryService.swift */,
 				31C0A11E2FB9000100E4A33F /* CallLogService.swift */,
+				31C0A1222FB9000100E4A33F /* ScrcpyProtocol.swift */,
+				31C0A1202FB9000100E4A33F /* MirrorService.swift */,
 				840FC2F81DEF6AF400AC4824 /* ClipboardService.swift */,
 				F8B2BB232DAFC87B00FFA284 /* ConnectivityReportService.swift */,
 				31D69A882FA7978E0086225A /* ContactsService.swift */,
@@ -1151,6 +1160,8 @@
 				84218DC81D789BAB00C7CEBE /* DeviceListItemView.swift in Sources */,
 				31905C192F76443300F259CE /* LockService.swift in Sources */,
 				31C0A11F2FB9000100E4A33F /* CallLogService.swift in Sources */,
+				31C0A1232FB9000100E4A33F /* ScrcpyProtocol.swift in Sources */,
+				31C0A1212FB9000100E4A33F /* MirrorService.swift in Sources */,
 				311BC2912F28697500E4A33F /* UNMutableNotificationContent+Urgency.swift in Sources */,
 				3116838A2FB9867700B1AEF8 /* ConversationDetailView.swift in Sources */,
 				F80E30722DBE0D880047D068 /* RemoteControlService.swift in Sources */,
@@ -1253,6 +1264,7 @@
 				31AB4B5A2F5975E000FE3DD4 /* HUDToast.swift in Sources */,
 				8317201B941613AE74A2AF42 /* ControlOverlay.swift in Sources */,
 				7788C9D21F9E324D8B26EC9C /* CallViews.swift in Sources */,
+				31C0A1252FB9000100E4A33F /* MirrorViews.swift in Sources */,
 				842B50571E4295D200969AA7 /* UnifiedTitlebarWindow.swift in Sources */,
 				8468BE001DEB7F97003B9925 /* NetworkUtils.swift in Sources */,
 				84D903A21DC696A600E61DA7 /* CertificateUtils.swift in Sources */,

@@ -80,6 +80,8 @@ public class DownloadTask: @unchecked Sendable {
     
     private var channel: Channel?
     private var stream: OutputStream?
+    /// Set instead of a stream for a payload that is consumed as it arrives (a live video stream)
+    private var dataHandler: (@Sendable (Data) -> Void)?
     private var bytesReceived: Int64 = 0
     private var bytesReceivedFromNetwork: Int64 = 0  // Tracked synchronously for completion check
     private var isClosed: Bool = false
@@ -167,6 +169,24 @@ public class DownloadTask: @unchecked Sendable {
     /// - Parameter stream: The output stream to write data to.
     public func start(withStream stream: OutputStream) {
         self.stream = stream
+        
+        if let source = self.bluetoothSource {
+            self.startReading(from: source.multiplexer, channel: source.channel)
+            return
+        }
+        
+        do {
+            try self.connect()
+        } catch {
+            Logger.network.error("DownloadTask failed to connect: \(error, privacy: .public)")
+            self.downloadFinished(success: false)
+        }
+    }
+    
+    /// Starts the download, handing the data to `handler` as it arrives, from the network thread, instead of
+    /// writing it to a stream. For payloads of unknown size that are used while they come in.
+    public func start(withDataHandler handler: @escaping @Sendable (Data) -> Void) {
+        self.dataHandler = handler
         
         if let source = self.bluetoothSource {
             self.startReading(from: source.multiplexer, channel: source.channel)
@@ -324,6 +344,11 @@ public class DownloadTask: @unchecked Sendable {
     
     fileprivate func handleDataReceived(_ data: Data) {
         guard !cancelRequested else { return }
+        if let handler = self.dataHandler {
+            self.bytesReceivedFromNetwork += Int64(data.count)
+            handler(data)
+            return
+        }
         guard let stream = self.stream, stream.hasSpaceAvailable else {
             Logger.network.error("DownloadTask: stream not available for writing")
             self.channel?.close(promise: nil)
