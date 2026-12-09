@@ -122,7 +122,7 @@ public class StatusBarMenuController: NSObject, NSWindowDelegate, NSMenuDelegate
     // MARK: Calls
 
     @objc private func openPhone(_ sender: Any?) {
-        MainActor.assumeIsolated { CallWindows.shared.showPhone(section: .recents) }
+        MainActor.assumeIsolated { CallWindows.shared.showPhone() }
     }
 
     @objc private func openDialer(_ sender: Any?) {
