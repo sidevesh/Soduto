@@ -357,11 +357,11 @@ private struct MirrorStatusView: View {
                                    action: ("Try Again", true)))
         case "adb_needs_pairing":
             return AnyView(message(title: "Pair Soduto with the phone",
-                                   detail: "Without Shizuku, Phone Mirroring uses the phone\u2019s Wireless debugging. On the phone open Settings \u2192 Developer options \u2192 Wireless debugging \u2192 Pair device with pairing code, then enter the code in the Soduto notification. Mirroring starts by itself. (Or install Shizuku, which needs no pairing.)",
+                                   detail: "Without Shizuku, Phone Mirroring uses the phone\u{2019}s Wireless debugging. On the phone open Settings \u{2192} Developer options \u{2192} Wireless debugging \u{2192} Pair device with pairing code, then enter the code in the Soduto notification. Mirroring starts by itself. (Or install Shizuku, which needs no pairing.)",
                                    action: ("Try Again", true)))
         case "adb_unreachable":
             return AnyView(message(title: "Turn on Wireless debugging",
-                                   detail: "Switch on Wireless debugging in the phone\u2019s Developer options. The phone has to be on Wi-Fi. Then try again.",
+                                   detail: "Switch on Wireless debugging in the phone\u{2019}s Developer options. The phone has to be on Wi-Fi. Then try again.",
                                    action: ("Try Again", true)))
         case "shizuku_outdated":
             return AnyView(message(title: "Update Shizuku", detail: "The Shizuku on the phone is too old. Update it and try again.", action: ("Try Again", true)))
