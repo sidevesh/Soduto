@@ -25,6 +25,13 @@ public class MirrorService: Service, DownloadTaskDelegate {
 
     enum ActionId: ServiceAction.Id {
         case open
+        case newWindow
+    }
+
+    /// One mirroring window: the phone and the session number the phone knows it by
+    struct Key: Hashable {
+        let device: Device.Id
+        let session: Int
     }
 
     /// An in-flight download that is collected in memory, like the list of apps
@@ -54,37 +61,45 @@ public class MirrorService: Service, DownloadTaskDelegate {
 
     // MARK: State (main thread)
 
-    private var sessions: [Device.Id: MirrorSession] = [:]
-    private var windows: [Device.Id: MirrorWindowController] = [:]
+    private var sessions: [Key: MirrorSession] = [:]
+    private var windows: [Key: MirrorWindowController] = [:]
+    private var nextSessionNumber: [Device.Id: Int] = [:]
+    private var appsCache: [Device.Id: [MirrorSession.App]] = [:]
     private var appDownloads: [Int64: (collector: Collector, deviceId: Device.Id)] = [:]
-    private var videoDownloads: [Int64: Device.Id] = [:]
-    private var audioDownloads: [Int64: Device.Id] = [:]
+    private var videoDownloads: [Int64: Key] = [:]
+    private var audioDownloads: [Int64: Key] = [:]
+
+    private func key(_ body: DataPacket.Body, _ device: Device) -> Key {
+        Key(device: device.id, session: (body["session"] as? NSNumber)?.intValue ?? 0)
+    }
 
     // MARK: Service methods
 
     public func handleDataPacket(_ dataPacket: DataPacket, fromDevice device: Device, onLink link: DeviceLink) -> Bool {
         switch dataPacket.type {
         case DataPacket.mirrorStatusPacketType:
-            MainActor.assumeIsolated { self.sessions[device.id]?.apply(status: dataPacket.body) }
+            MainActor.assumeIsolated { self.sessions[self.key(dataPacket.body, device)]?.apply(status: dataPacket.body) }
         case DataPacket.mirrorVideoPacketType:
             guard let task = dataPacket.downloadTask else { return true }
             MainActor.assumeIsolated {
-                guard let session = self.sessions[device.id] else { task.cancel(); return }
-                self.videoDownloads[task.id] = device.id
+                let key = self.key(dataPacket.body, device)
+                guard let session = self.sessions[key] else { task.cancel(); return }
+                self.videoDownloads[task.id] = key
                 task.delegate = self
                 session.attachVideo(task)
             }
         case DataPacket.mirrorAudioPacketType:
             guard let task = dataPacket.downloadTask else { return true }
             MainActor.assumeIsolated {
-                guard let session = self.sessions[device.id] else { task.cancel(); return }
-                self.audioDownloads[task.id] = device.id
+                let key = self.key(dataPacket.body, device)
+                guard let session = self.sessions[key] else { task.cancel(); return }
+                self.audioDownloads[task.id] = key
                 task.delegate = self
                 session.attachAudio(task)
             }
         case DataPacket.mirrorDevicePacketType:
             if let encoded = dataPacket.body["data"] as? String, let data = Data(base64Encoded: encoded) {
-                MainActor.assumeIsolated { self.sessions[device.id]?.receiveDeviceData(data) }
+                MainActor.assumeIsolated { self.sessions[self.key(dataPacket.body, device)]?.receiveDeviceData(data) }
             }
         case DataPacket.mirrorAppsPacketType:
             guard let task = dataPacket.downloadTask else { return true }
@@ -105,52 +120,77 @@ public class MirrorService: Service, DownloadTaskDelegate {
     }
 
     public func cleanup(for device: Device) {
-        MainActor.assumeIsolated { self.close(deviceId: device.id) }
+        MainActor.assumeIsolated { self.closeAll(deviceId: device.id) }
     }
 
     public func actions(for device: Device) -> [ServiceAction] {
         guard device.pairingStatus == .Paired else { return [] }
         guard device.incomingCapabilities.contains(DataPacket.mirrorRequestPacketType) else { return [] }
-        return [ServiceAction(id: ActionId.open.rawValue, title: "Mirror Phone",
-                              description: "Show and control the phone in a window",
-                              service: self, device: device, imageName: "iphone.gen3")]
+        var actions = [ServiceAction(id: ActionId.open.rawValue, title: "Mirror Phone",
+                                     description: "Show and control the phone in a window",
+                                     service: self, device: device, imageName: "iphone.gen3")]
+        // The window list belongs to the main thread; anywhere else the menu simply doesn't offer a second window
+        let open = Thread.isMainThread && MainActor.assumeIsolated { self.windows.keys.contains { $0.device == device.id } }
+        if open {
+            actions.append(ServiceAction(id: ActionId.newWindow.rawValue, title: "New Phone Window",
+                                         description: "Open another app in a window of its own",
+                                         service: self, device: device, imageName: "plus.rectangle.on.rectangle"))
+        }
+        return actions
     }
 
     public func performAction(_ id: ServiceAction.Id, forDevice device: Device, userInfo: [String: Any]?) {
-        guard ActionId(rawValue: id) == .open else { return }
-        MainActor.assumeIsolated { self.open(device: device) }
+        guard let action = ActionId(rawValue: id) else { return }
+        MainActor.assumeIsolated { self.open(device: device, newWindow: action == .newWindow) }
     }
 
     // MARK: Windows and sessions
 
-    /// Opens the mirroring window for a device (or brings it forward), and starts the session
+    /// Opens a mirroring window for a device: the first one, or another one when `newWindow` is set. Without it,
+    /// an open window is brought forward instead. Every window is a session of its own on the phone.
     @MainActor
-    func open(device: Device) {
-        if let window = windows[device.id] {
-            window.show()
+    func open(device: Device, newWindow: Bool = false) {
+        let existing = windows.filter { $0.key.device == device.id }
+        if !newWindow, let first = existing.min(by: { $0.key.session < $1.key.session }) {
+            first.value.show()
             return
         }
-        let session = MirrorSession(device: device, service: self)
-        sessions[device.id] = session
-        let window = MirrorWindowController(session: session)
-        windows[device.id] = window
-        window.onClose = { [weak self] in self?.close(deviceId: device.id) }
+        let number = (nextSessionNumber[device.id] ?? 0) + 1
+        nextSessionNumber[device.id] = number
+        let key = Key(device: device.id, session: number)
+        // The phone has one audio output: only one window plays it
+        let audioTaken = sessions.contains { $0.key.device == device.id && $0.value.wantsAudio }
+        let session = MirrorSession(device: device, id: number, service: self, audio: !audioTaken)
+        session.apps = appsCache[device.id] ?? []
+        session.onNewWindow = { [weak self] in self?.open(device: device, newWindow: true) }
+        sessions[key] = session
+        let window = MirrorWindowController(session: session, offset: existing.count)
+        windows[key] = window
+        window.onClose = { [weak self] in self?.close(key) }
         window.show()
-        session.start(width: window.contentPixelSize.width, height: window.contentPixelSize.height)
-        request(appsFor: device)
+        let size = window.contentPixelSize
+        session.start(width: size.width, height: size.height)
+        window.reportSize()
+        if appsCache[device.id] == nil { request(appsFor: device) }
     }
 
     @MainActor
-    func close(deviceId: Device.Id) {
-        guard let session = sessions.removeValue(forKey: deviceId) else { return }
+    func close(_ key: Key) {
+        guard let session = sessions.removeValue(forKey: key) else { return }
         session.stop()
-        if let window = windows.removeValue(forKey: deviceId) {
+        if let window = windows.removeValue(forKey: key) {
             window.onClose = nil
             window.close()
         }
+        videoDownloads = videoDownloads.filter { $0.value != key }
+        audioDownloads = audioDownloads.filter { $0.value != key }
+    }
+
+    @MainActor
+    func closeAll(deviceId: Device.Id) {
+        for key in sessions.keys where key.device == deviceId { close(key) }
         appDownloads = appDownloads.filter { $0.value.deviceId != deviceId }
-        videoDownloads = videoDownloads.filter { $0.value != deviceId }
-        audioDownloads = audioDownloads.filter { $0.value != deviceId }
+        appsCache.removeValue(forKey: deviceId)
     }
 
     // MARK: Packets out
@@ -167,11 +207,13 @@ public class MirrorService: Service, DownloadTaskDelegate {
 
     public func downloadTask(_ task: DownloadTask, finishedWithSuccess success: Bool) {
         MainActor.assumeIsolated {
-            if let apps = self.appDownloads.removeValue(forKey: task.id) {
-                if success { self.sessions[apps.deviceId]?.apply(appsPayload: apps.collector.take()) }
+            if let apps = self.appDownloads.removeValue(forKey: task.id), success {
+                let list = MirrorSession.parseApps(apps.collector.take())
+                self.appsCache[apps.deviceId] = list
+                for (key, session) in self.sessions where key.device == apps.deviceId { session.apps = list }
             }
-            if let deviceId = self.videoDownloads.removeValue(forKey: task.id) {
-                self.sessions[deviceId]?.videoEnded()
+            if let key = self.videoDownloads.removeValue(forKey: task.id) {
+                self.sessions[key]?.videoEnded()
             }
             self.audioDownloads.removeValue(forKey: task.id)
         }
@@ -216,7 +258,7 @@ final class MirrorSession: ObservableObject {
     @Published private(set) var phase: Phase = .starting
     @Published private(set) var phoneStatus = PhoneStatus()
     @Published private(set) var failureLog: String?
-    @Published private(set) var apps: [App] = []
+    @Published var apps: [App] = []
     /// The size of the picture in the phone's pixels (what touch positions are measured in)
     @Published private(set) var videoSize: CGSize = .zero
     @Published private(set) var hasPicture = false
@@ -224,11 +266,27 @@ final class MirrorSession: ObservableObject {
     @Published var chromeVisible = true
     /// The phone's audio is on and the Mac isn't playing it
     @Published var isMuted = false
+    /// How large the apps appear: below 1 they are smaller and more fits, above 1 they are larger
+    @Published private(set) var zoom: Double = {
+        let saved = UserDefaults.standard.double(forKey: "MirrorZoom")
+        return saved >= 0.5 && saved <= 2 ? saved : 1
+    }()
+    /// The app last started here, for the window's title
+    @Published private(set) var currentAppLabel: String?
     @Published private(set) var hasAudio = false
 
     // MARK: Properties
 
     let device: Device
+    let id: Int
+    /// Whether this window asked the phone for its audio
+    let wantsAudio: Bool
+    var onNewWindow: (() -> Void)?
+    var onPreset: ((MirrorSizePreset) -> Void)?
+    var onRotate: (() -> Void)?
+    /// Whether this is the window the user is working in (only that one pushes the Mac's clipboard)
+    var isFrontmost: (() -> Bool)?
+    private var lastPoints: (width: Double, height: Double) = (0, 0)
     let renderer = MirrorVideoRenderer()
     /// The view that takes the phone's keyboard input, so focus can go back to it
     weak var inputView: NSView?
@@ -245,8 +303,10 @@ final class MirrorSession: ObservableObject {
 
     var deviceName: String { device.name }
 
-    init(device: Device, service: MirrorService) {
+    init(device: Device, id: Int, service: MirrorService, audio: Bool) {
         self.device = device
+        self.id = id
+        self.wantsAudio = audio
         self.service = service
         deviceMessages.onMessage = { [weak self] message in
             DispatchQueue.main.async {
@@ -267,13 +327,17 @@ final class MirrorSession: ObservableObject {
             "height": NSNumber(value: height),
             "dpi": NSNumber(value: MirrorSession.dpi),
             "maxFps": NSNumber(value: 60),
-            "bitrate": NSNumber(value: 8_000_000),
-            "audio": NSNumber(value: true),
+            "bitrate": NSNumber(value: 10_000_000),
+            "audio": NSNumber(value: wantsAudio),
+            "session": NSNumber(value: id),
         ]), to: device)
     }
 
     func stop() {
-        service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: ["action": "stop" as AnyObject]), to: device)
+        service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: [
+            "action": "stop" as AnyObject,
+            "session": NSNumber(value: id),
+        ]), to: device)
         videoTask?.cancel()
         videoTask = nil
         audioTask?.cancel()
@@ -292,10 +356,10 @@ final class MirrorSession: ObservableObject {
         start(width: width, height: height)
     }
 
-    /// The virtual display uses 2 pixels per point at 320 dpi: a window point is one density-independent pixel,
-    /// like the phone's own screen
+    /// The virtual display is 320 dpi: at 2 pixels per point, a window point is one density-independent pixel,
+    /// like the phone's own screen. Zooming changes how many pixels (so how many dp) the window gets.
     static let dpi = 320
-    static let pixelsPerPoint = 2
+    var pixelsPerPoint: Double { 2 / zoom }
 
     // MARK: Packets in
 
@@ -322,10 +386,10 @@ final class MirrorSession: ObservableObject {
         }
     }
 
-    func apply(appsPayload data: Data) {
+    static func parseApps(_ data: Data) -> [App] {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = object["apps"] as? [[String: Any]] else { return }
-        apps = list.compactMap { entry in
+              let list = object["apps"] as? [[String: Any]] else { return [] }
+        return list.compactMap { entry in
             guard let package = entry["package"] as? String, let label = entry["label"] as? String else { return nil }
             let icon = (entry["icon"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { NSImage(data: $0) }
             return App(id: package, label: label, icon: icon)
@@ -402,12 +466,14 @@ final class MirrorSession: ObservableObject {
     func send(_ message: Data) {
         guard phase == .running || phase == .starting else { return }
         service?.send(DataPacket(type: DataPacket.mirrorControlPacketType, body: [
-            "data": message.base64EncodedString() as AnyObject
+            "data": message.base64EncodedString() as AnyObject,
+            "session": NSNumber(value: id),
         ]), to: device)
     }
 
     func startApp(_ app: App) {
         send(ScrcpyControl.startApp(app.id))
+        currentAppLabel = app.label
         launcherVisible = false
     }
 
@@ -422,11 +488,33 @@ final class MirrorSession: ObservableObject {
 
     /// The window changed size: the phone's virtual display follows it
     func resize(widthPoints: CGFloat, heightPoints: CGFloat) {
-        let width = Int(widthPoints) * MirrorSession.pixelsPerPoint
-        let height = Int(heightPoints) * MirrorSession.pixelsPerPoint
+        lastPoints = (Double(widthPoints), Double(heightPoints))
+        let width = Int(Double(widthPoints) * pixelsPerPoint)
+        let height = Int(Double(heightPoints) * pixelsPerPoint)
         guard width > 0, height > 0, lastResize?.width != width || lastResize?.height != height else { return }
         lastResize = (width, height)
         send(ScrcpyControl.resizeDisplay(width: width, height: height))
+    }
+
+    private static let zoomSteps: [Double] = [0.75, 0.9, 1, 1.15, 1.3, 1.5]
+
+    func zoomIn() { stepZoom(+1) }
+    func zoomOut() { stepZoom(-1) }
+    func resetZoom() { setZoom(1) }
+
+    private func stepZoom(_ direction: Int) {
+        let steps = Self.zoomSteps
+        let index = steps.enumerated().min { abs($0.element - zoom) < abs($1.element - zoom) }?.offset ?? 2
+        setZoom(steps[max(0, min(steps.count - 1, index + direction))])
+    }
+
+    private func setZoom(_ value: Double) {
+        guard value != zoom else { return }
+        zoom = value
+        UserDefaults.standard.set(value, forKey: "MirrorZoom")
+        // The window stays as it is; the phone gets a display with more or fewer pixels, so the apps scale
+        lastResize = nil
+        resize(widthPoints: CGFloat(lastPoints.width), heightPoints: CGFloat(lastPoints.height))
     }
 
     // MARK: Clipboard
@@ -452,7 +540,7 @@ final class MirrorSession: ObservableObject {
     }
 
     private func pushPasteboard() {
-        guard NSApp.isActive, let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        guard NSApp.isActive, isFrontmost?() ?? true, let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
         send(ScrcpyControl.setClipboard(text, paste: false))
     }
 

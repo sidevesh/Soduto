@@ -11,6 +11,19 @@ import SwiftUI
 
 // MARK: - Window
 
+/// The two shapes the window can quickly take: a phone, or a tablet in landscape
+enum MirrorSizePreset {
+    case phone, tablet
+
+    /// Content size in points
+    var size: NSSize {
+        switch self {
+        case .phone: return NSSize(width: 390, height: 844)
+        case .tablet: return NSSize(width: 1000, height: 700)
+        }
+    }
+}
+
 /// The Phone Mirroring window, in the spirit of iPhone Mirroring: just the phone, no title bar to speak of. The
 /// window buttons and the little toolbar fade away when the pointer isn't near the top, the window is resizable
 /// (the phone's virtual display follows its size, so apps re-lay themselves out), and a Home button shows a grid
@@ -30,10 +43,11 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
     /// How large the window's content is, in the pixels of the phone's virtual display
     var contentPixelSize: (width: Int, height: Int) {
         let size = window.contentView?.bounds.size ?? .zero
-        return (Int(size.width) * MirrorSession.pixelsPerPoint, Int(size.height) * MirrorSession.pixelsPerPoint)
+        return (Int(Double(size.width) * session.pixelsPerPoint), Int(Double(size.height) * session.pixelsPerPoint))
     }
 
-    init(session: MirrorSession) {
+    /// `offset` is how many windows of this phone are already open: each new one is shifted a little
+    init(session: MirrorSession, offset: Int = 0) {
         self.session = session
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 844),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -51,7 +65,22 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
         window.contentView = NSHostingView(rootView: MirrorRootView(session: session))
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("PhoneMirroringWindow")
+        if offset == 0 {
+            window.setFrameAutosaveName("PhoneMirroringWindow")
+        } else {
+            let origin = window.frame.origin
+            window.setFrameOrigin(NSPoint(x: origin.x + CGFloat(offset) * 32, y: origin.y - CGFloat(offset) * 32))
+        }
+        session.onPreset = { [weak self] preset in self?.apply(preset) }
+        session.onRotate = { [weak self] in self?.rotate() }
+        session.isFrontmost = { [weak self] in self?.window.isKeyWindow ?? false }
+        session.$currentAppLabel
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] label in
+                guard let self, let label else { return }
+                self.window.title = "\(label) \u{2013} \(session.deviceName)"
+            }
+            .store(in: &cancellables)
 
         session.$chromeVisible
             .receive(on: DispatchQueue.main)
@@ -64,6 +93,37 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
                 if !visible { self?.focusPhone() }
             }
             .store(in: &cancellables)
+    }
+
+    /// Tells the session how large the window is, so zooming knows what to resize from
+    func reportSize() {
+        guard let size = window.contentView?.bounds.size else { return }
+        session.resize(widthPoints: size.width, heightPoints: size.height)
+    }
+
+    // MARK: Shape
+
+    /// Resizes the window's content to this size (shrunk to fit the screen), keeping its top-left corner
+    private func setContentSize(_ wanted: NSSize) {
+        guard let content = window.contentView?.bounds.size, let screen = window.screen ?? NSScreen.main else { return }
+        let extra = NSSize(width: window.frame.width - content.width, height: window.frame.height - content.height)
+        let visible = screen.visibleFrame
+        let fit = min(1, (visible.width - 24 - extra.width) / wanted.width, (visible.height - 24 - extra.height) / wanted.height)
+        let size = NSSize(width: (wanted.width * fit).rounded(), height: (wanted.height * fit).rounded())
+        var frame = NSRect(x: window.frame.minX, y: window.frame.maxY - (size.height + extra.height),
+                           width: size.width + extra.width, height: size.height + extra.height)
+        frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
+        frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.height)
+        window.setFrame(frame, display: true, animate: true)
+    }
+
+    private func apply(_ preset: MirrorSizePreset) {
+        setContentSize(preset.size)
+    }
+
+    private func rotate() {
+        guard let size = window.contentView?.bounds.size else { return }
+        setContentSize(NSSize(width: size.height, height: size.width))
     }
 
     func show() {
@@ -178,7 +238,7 @@ struct MirrorRootView: View {
                 MirrorStatusView(session: session, size: proxy.size)
 
                 VStack {
-                    MirrorToolbar(session: session)
+                    MirrorToolbar(session: session, windowWidth: proxy.size.width)
                         .padding(.top, 8)
                     Spacer()
                 }
@@ -192,19 +252,47 @@ struct MirrorRootView: View {
 
 // MARK: - Toolbar
 
-/// The little capsule at the top: back and home. It is only there while the pointer is up there.
+/// The little capsule at the top: back, home, a switch between the phone and tablet shape, the phone's sound
+/// and a menu with the rest. It is only there while the pointer is up there.
 private struct MirrorToolbar: View {
 
     @ObservedObject var session: MirrorSession
+    let windowWidth: CGFloat
+
+    /// Wide enough that Android lays the apps out as on a tablet
+    private var isTablet: Bool { windowWidth >= 600 }
 
     var body: some View {
         HStack(spacing: 2) {
             toolbarButton("chevron.backward", help: "Back (⌘[)") { session.goBack() }
             toolbarButton("square.grid.2x2", help: "Home (⌘1)") { session.showLauncher() }
+            toolbarButton(isTablet ? "iphone.gen3" : "ipad.landscape",
+                          help: isTablet ? "Phone shape" : "Tablet shape") {
+                session.onPreset?(isTablet ? .phone : .tablet)
+            }
             if session.hasAudio {
                 toolbarButton(session.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                               help: session.isMuted ? "Unmute the phone" : "Mute the phone") { session.toggleMute() }
             }
+            Menu {
+                Button("Rotate") { session.onRotate?() }
+                Divider()
+                Button("Zoom In") { session.zoomIn() }
+                Button("Actual Size") { session.resetZoom() }
+                Button("Zoom Out") { session.zoomOut() }
+                Divider()
+                Button("New Window") { session.onNewWindow?() }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 30, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(.white.opacity(0.9))
+            .help("More")
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
@@ -396,8 +484,8 @@ private struct MirrorStatusView: View {
                 }
                 if let action {
                     Button(action.0) {
-                        session.retry(width: Int(size.width) * MirrorSession.pixelsPerPoint,
-                                      height: Int(size.height) * MirrorSession.pixelsPerPoint)
+                        session.retry(width: Int(Double(size.width) * session.pixelsPerPoint),
+                                      height: Int(Double(size.height) * session.pixelsPerPoint))
                     }
                     .keyboardShortcut(.defaultAction)
                 }
@@ -589,6 +677,11 @@ final class MirrorVideoNSView: NSView {
         case "x": session?.copyOnPhone(cut: true)
         case "[": session?.goBack()
         case "1": session?.showLauncher()
+        case "n": session?.onNewWindow?()
+        case "r": session?.onRotate?()
+        case "=", "+": session?.zoomIn()
+        case "-": session?.zoomOut()
+        case "0": session?.resetZoom()
         default: return false
         }
         return true
