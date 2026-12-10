@@ -67,7 +67,9 @@ public class MirrorService: Service, DownloadTaskDelegate {
     private var appsCache: [Device.Id: [MirrorSession.App]] = [:]
     private var appDownloads: [Int64: (collector: Collector, deviceId: Device.Id)] = [:]
     private var videoDownloads: [Int64: Key] = [:]
-    private var audioDownloads: [Int64: Key] = [:]
+    private var audioDownloads: [Int64: Device.Id] = [:]
+    private var audioSources: [Device.Id: MirrorAudioSource] = [:]
+    private var audioUsers: [Device.Id: Int] = [:]
 
     private func key(_ body: DataPacket.Body, _ device: Device) -> Key {
         Key(device: device.id, session: (body["session"] as? NSNumber)?.intValue ?? 0)
@@ -78,7 +80,11 @@ public class MirrorService: Service, DownloadTaskDelegate {
     public func handleDataPacket(_ dataPacket: DataPacket, fromDevice device: Device, onLink link: DeviceLink) -> Bool {
         switch dataPacket.type {
         case DataPacket.mirrorStatusPacketType:
-            MainActor.assumeIsolated { self.sessions[self.key(dataPacket.body, device)]?.apply(status: dataPacket.body) }
+            MainActor.assumeIsolated {
+                let key = self.key(dataPacket.body, device)
+                if key.session == 0 { self.audioSources[device.id]?.apply(status: dataPacket.body) }
+                else { self.sessions[key]?.apply(status: dataPacket.body) }
+            }
         case DataPacket.mirrorVideoPacketType:
             guard let task = dataPacket.downloadTask else { return true }
             MainActor.assumeIsolated {
@@ -91,11 +97,10 @@ public class MirrorService: Service, DownloadTaskDelegate {
         case DataPacket.mirrorAudioPacketType:
             guard let task = dataPacket.downloadTask else { return true }
             MainActor.assumeIsolated {
-                let key = self.key(dataPacket.body, device)
-                guard let session = self.sessions[key] else { task.cancel(); return }
-                self.audioDownloads[task.id] = key
+                guard let source = self.audioSources[device.id] else { task.cancel(); return }
+                self.audioDownloads[task.id] = device.id
                 task.delegate = self
-                session.attachAudio(task)
+                source.attach(task)
             }
         case DataPacket.mirrorDevicePacketType:
             if let encoded = dataPacket.body["data"] as? String, let data = Data(base64Encoded: encoded) {
@@ -158,9 +163,15 @@ public class MirrorService: Service, DownloadTaskDelegate {
         let number = (nextSessionNumber[device.id] ?? 0) + 1
         nextSessionNumber[device.id] = number
         let key = Key(device: device.id, session: number)
-        // The phone has one audio output: only one window plays it
-        let audioTaken = sessions.contains { $0.key.device == device.id && $0.value.wantsAudio }
-        let session = MirrorSession(device: device, id: number, service: self, audio: !audioTaken)
+        // The phone has one audio output: one audio-only session carries it for as long as any window is open
+        var audio: MirrorAudioSource?
+        if MirrorSettings.audioEnabled {
+            audio = audioSources[device.id] ?? MirrorAudioSource(device: device, service: self)
+            audioSources[device.id] = audio
+            if audioUsers[device.id, default: 0] == 0 { audio?.start() }
+            audioUsers[device.id, default: 0] += 1
+        }
+        let session = MirrorSession(device: device, id: number, service: self, audio: audio)
         session.apps = appsCache[device.id] ?? []
         session.onNewWindow = { [weak self] in self?.open(device: device, newWindow: true) }
         sessions[key] = session
@@ -183,13 +194,22 @@ public class MirrorService: Service, DownloadTaskDelegate {
             window.close()
         }
         videoDownloads = videoDownloads.filter { $0.value != key }
-        audioDownloads = audioDownloads.filter { $0.value != key }
+        if session.audio != nil, let users = audioUsers[key.device] {
+            audioUsers[key.device] = users - 1
+            if users <= 1 {
+                audioSources.removeValue(forKey: key.device)?.stop()
+                audioUsers.removeValue(forKey: key.device)
+                audioDownloads = audioDownloads.filter { $0.value != key.device }
+            }
+        }
     }
 
     @MainActor
     func closeAll(deviceId: Device.Id) {
         for key in sessions.keys where key.device == deviceId { close(key) }
         appDownloads = appDownloads.filter { $0.value.deviceId != deviceId }
+        audioSources.removeValue(forKey: deviceId)?.stop()
+        audioUsers.removeValue(forKey: deviceId)
         appsCache.removeValue(forKey: deviceId)
     }
 
@@ -264,8 +284,6 @@ final class MirrorSession: ObservableObject {
     @Published private(set) var hasPicture = false
     @Published var launcherVisible = true
     @Published var chromeVisible = true
-    /// The phone's audio is on and the Mac isn't playing it
-    @Published var isMuted = false
     /// How large the apps appear: below 1 they are smaller and more fits, above 1 they are larger
     @Published private(set) var zoom: Double = {
         let saved = UserDefaults.standard.double(forKey: "MirrorZoom")
@@ -273,14 +291,13 @@ final class MirrorSession: ObservableObject {
     }()
     /// The app last started here, for the window's title
     @Published private(set) var currentAppLabel: String?
-    @Published private(set) var hasAudio = false
 
     // MARK: Properties
 
     let device: Device
     let id: Int
-    /// Whether this window asked the phone for its audio
-    let wantsAudio: Bool
+    /// The phone's sound, shared by all of this phone's windows (nil when it is turned off in Settings)
+    let audio: MirrorAudioSource?
     var onNewWindow: (() -> Void)?
     var onPreset: ((MirrorSizePreset) -> Void)?
     var onRotate: (() -> Void)?
@@ -292,9 +309,6 @@ final class MirrorSession: ObservableObject {
     weak var inputView: NSView?
     private weak var service: MirrorService?
     private var videoTask: DownloadTask?
-    private var audioTask: DownloadTask?
-    private let audioPlayer = MirrorAudioPlayer()
-    private let audioQueue = DispatchQueue(label: "soduto.mirror.audio", qos: .userInteractive)
     private let videoQueue = DispatchQueue(label: "soduto.mirror.video", qos: .userInteractive)
     private let deviceMessages = ScrcpyDeviceMessageParser()
     private var clipboardTimer: Timer?
@@ -303,10 +317,10 @@ final class MirrorSession: ObservableObject {
 
     var deviceName: String { device.name }
 
-    init(device: Device, id: Int, service: MirrorService, audio: Bool) {
+    init(device: Device, id: Int, service: MirrorService, audio: MirrorAudioSource?) {
         self.device = device
         self.id = id
-        self.wantsAudio = audio
+        self.audio = audio
         self.service = service
         deviceMessages.onMessage = { [weak self] message in
             DispatchQueue.main.async {
@@ -326,9 +340,11 @@ final class MirrorSession: ObservableObject {
             "width": NSNumber(value: width),
             "height": NSNumber(value: height),
             "dpi": NSNumber(value: MirrorSession.dpi),
-            "maxFps": NSNumber(value: 60),
-            "bitrate": NSNumber(value: 10_000_000),
-            "audio": NSNumber(value: wantsAudio),
+            "maxFps": NSNumber(value: MirrorSettings.frameRate),
+            "bitrate": NSNumber(value: MirrorSettings.bitrateMbps * 1_000_000),
+            // The sound comes in a session of its own, shared by every window
+            "audio": NSNumber(value: false),
+            "keepAwake": NSNumber(value: MirrorSettings.keepAwake),
             "session": NSNumber(value: id),
         ]), to: device)
     }
@@ -340,10 +356,6 @@ final class MirrorSession: ObservableObject {
         ]), to: device)
         videoTask?.cancel()
         videoTask = nil
-        audioTask?.cancel()
-        audioTask = nil
-        audioPlayer.stop()
-        hasAudio = false
         clipboardTimer?.invalidate()
         clipboardTimer = nil
         phase = .ended
@@ -426,35 +438,9 @@ final class MirrorSession: ObservableObject {
         })
     }
 
-    func attachAudio(_ task: DownloadTask) {
-        audioTask?.cancel()
-        audioTask = task
-
-        let parser = ScrcpyAudioParser()
-        let player = audioPlayer
-        parser.onCodec = { [weak self] codec in
-            let usable = codec == ScrcpyAudioParser.codecRaw
-            if usable { player.start() }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.hasAudio = usable }
-            }
-        }
-        parser.onSamples = { player.play($0) }
-        let queue = audioQueue
-        task.start(withDataHandler: { data in
-            queue.async { parser.feed(data) }
-        })
-    }
-
-    func toggleMute() {
-        isMuted.toggle()
-        audioPlayer.setMuted(isMuted)
-    }
-
     func videoEnded() {
         videoTask = nil
         if phase == .running { phase = .ended }
-        audioPlayer.stop()
     }
 
     func receiveDeviceData(_ data: Data) {
@@ -567,6 +553,101 @@ final class MirrorSession: ObservableObject {
         case .clipboardAck:
             break
         }
+    }
+}
+
+
+// MARK: - Settings
+
+/// What the Mirroring tab in Settings sets: read when a window opens, so changes apply to new windows
+enum MirrorSettings {
+    static let frameRateKey = "MirrorFrameRate"
+    static let bitrateKey = "MirrorBitrateMbps"
+    static let audioKey = "MirrorAudio"
+    static let keepAwakeKey = "MirrorKeepAwake"
+
+    static var frameRate: Int {
+        let value = UserDefaults.standard.integer(forKey: frameRateKey)
+        return value == 0 ? 60 : value
+    }
+    static var bitrateMbps: Int {
+        let value = UserDefaults.standard.integer(forKey: bitrateKey)
+        return value == 0 ? 10 : value
+    }
+    static var audioEnabled: Bool { UserDefaults.standard.object(forKey: audioKey) as? Bool ?? true }
+    static var keepAwake: Bool { UserDefaults.standard.object(forKey: keepAwakeKey) as? Bool ?? true }
+}
+
+
+// MARK: - Audio source
+
+/// The phone's sound for all of one phone's windows: an audio-only session on the phone (session 0) that starts
+/// with the first window and ends with the last, so closing one window never cuts the sound of another.
+@MainActor
+final class MirrorAudioSource: ObservableObject {
+
+    @Published private(set) var hasAudio = false
+    @Published var isMuted = false
+
+    private let device: Device
+    private weak var service: MirrorService?
+    private var task: DownloadTask?
+    private let player = MirrorAudioPlayer()
+    private let queue = DispatchQueue(label: "soduto.mirror.audio", qos: .userInteractive)
+
+    init(device: Device, service: MirrorService) {
+        self.device = device
+        self.service = service
+    }
+
+    func start() {
+        service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: [
+            "action": "start" as AnyObject,
+            "video": NSNumber(value: false),
+            "audio": NSNumber(value: true),
+            "session": NSNumber(value: 0),
+        ]), to: device)
+    }
+
+    func stop() {
+        service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: [
+            "action": "stop" as AnyObject,
+            "session": NSNumber(value: 0),
+        ]), to: device)
+        task?.cancel()
+        task = nil
+        player.stop()
+        hasAudio = false
+    }
+
+    /// The phone's answer: if it can't capture audio there is simply no sound and no speaker button
+    func apply(status body: DataPacket.Body) {
+        if body["state"] as? String == "error" { hasAudio = false }
+    }
+
+    func attach(_ task: DownloadTask) {
+        self.task?.cancel()
+        self.task = task
+
+        let parser = ScrcpyAudioParser()
+        let player = self.player
+        parser.onCodec = { [weak self] codec in
+            let usable = codec == ScrcpyAudioParser.codecRaw
+            if usable { player.start() }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.hasAudio = usable }
+            }
+        }
+        parser.onSamples = { player.play($0) }
+        let queue = self.queue
+        task.start(withDataHandler: { data in
+            queue.async { parser.feed(data) }
+        })
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+        player.setMuted(isMuted)
     }
 }
 

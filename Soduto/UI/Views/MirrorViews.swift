@@ -270,9 +270,8 @@ private struct MirrorToolbar: View {
                           help: isTablet ? "Phone shape" : "Tablet shape") {
                 session.onPreset?(isTablet ? .phone : .tablet)
             }
-            if session.hasAudio {
-                toolbarButton(session.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                              help: session.isMuted ? "Unmute the phone" : "Mute the phone") { session.toggleMute() }
+            if let audio = session.audio {
+                MirrorSoundButton(audio: audio)
             }
             Menu {
                 Button("Rotate") { session.onRotate?() }
@@ -313,6 +312,74 @@ private struct MirrorToolbar: View {
         .buttonStyle(.plain)
         .foregroundStyle(.white.opacity(0.9))
         .help(help)
+    }
+}
+
+
+/// The speaker button: only there once the phone is sending sound
+private struct MirrorSoundButton: View {
+
+    @ObservedObject var audio: MirrorAudioSource
+
+    var body: some View {
+        if audio.hasAudio {
+            Button { audio.toggleMute() } label: {
+                Image(systemName: audio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 30, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white.opacity(0.9))
+            .help(audio.isMuted ? "Unmute the phone" : "Mute the phone")
+        }
+    }
+}
+
+
+// MARK: - Settings tab
+
+/// The Mirroring tab of Settings: picture quality, sound, and keeping the phone's display awake. Changes apply to
+/// windows opened afterwards.
+struct MirroringSettingsView: View {
+
+    @AppStorage(MirrorSettings.frameRateKey) private var frameRate = 60
+    @AppStorage(MirrorSettings.bitrateKey) private var bitrate = 10
+    @AppStorage(MirrorSettings.audioKey) private var audio = true
+    @AppStorage(MirrorSettings.keepAwakeKey) private var keepAwake = true
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Smoothness", selection: $frameRate) {
+                    Text("Standard (30 fps)").tag(30)
+                    Text("Smooth (60 fps)").tag(60)
+                }
+                Picker("Sharpness", selection: $bitrate) {
+                    Text("Saves data (4 Mbit/s)").tag(4)
+                    Text("Standard (10 Mbit/s)").tag(10)
+                    Text("Sharp (20 Mbit/s)").tag(20)
+                }
+            } header: {
+                Text("Picture")
+            } footer: {
+                Text("Higher settings look better and use more of the Wi-Fi and the phone\u{2019}s battery. They apply to windows you open next.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                Toggle(isOn: $audio) {
+                    Text("Play the Phone\u{2019}s Sound on This Mac")
+                    Text("The phone itself stays silent while it is mirrored. Needs Android 11 or later.")
+                }
+                Toggle(isOn: $keepAwake) {
+                    Text("Keep the Mirrored Display Awake")
+                    Text("Stops an app from going to sleep while its window is open. The phone\u{2019}s own screen isn\u{2019}t affected.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 400)
     }
 }
 
@@ -515,7 +582,7 @@ struct MirrorVideoView: NSViewRepresentable {
 
 /// Draws the phone's picture and turns the mouse, trackpad and keyboard into touches, scrolling and key presses
 /// on the phone. The pointer is a finger; right-click is Back, middle-click is Home.
-final class MirrorVideoNSView: NSView {
+final class MirrorVideoNSView: NSView, NSTextInputClient {
 
     private weak var session: MirrorSession?
     private let videoLayer: CALayer
@@ -523,6 +590,10 @@ final class MirrorVideoNSView: NSView {
     private var lastTouch: (x: Int, y: Int) = (0, 0)
     private var pinchBase: Double = 0
     private var pinching = false
+    /// What an input method is composing (a dead key's accent, a Pinyin syllable...), not yet typed on the phone
+    private var markedString = ""
+    /// Keys whose press went to an input method, so their release isn't sent to the phone alone
+    private var swallowedKeyCodes = Set<UInt16>()
     private var pinchCenter: (x: Int, y: Int) = (0, 0)
 
     init(session: MirrorSession) {
@@ -688,11 +759,74 @@ final class MirrorVideoNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let shortcut = flags.contains(.command) || flags.contains(.control)
+        // While an input method is composing, every key is its; otherwise typed characters go through it too, so
+        // dead keys (Option-E, then E) and input methods (Pinyin, Kana, Hangul...) work. Return, Delete, the arrows
+        // and shortcuts go straight to the phone as keys.
+        if hasMarkedText() || (!shortcut && AndroidKey.byMacKeyCode[event.keyCode] == nil) {
+            swallowedKeyCodes.insert(event.keyCode)
+            interpretKeyEvents([event])
+            return
+        }
         sendKey(event, down: true)
     }
 
     override func keyUp(with event: NSEvent) {
+        if swallowedKeyCodes.remove(event.keyCode) != nil { return }
         sendKey(event, down: false)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        inputContext?.discardMarkedText()
+        markedString = ""
+        return super.resignFirstResponder()
+    }
+
+    // MARK: NSTextInputClient
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        markedString = ""
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        let printable = text.filter { character in
+            guard let scalar = character.unicodeScalars.first else { return false }
+            // Control characters, and the arrow and function keys' private-use characters, aren't typing
+            return !(0xF700...0xF8FF).contains(scalar.value) && scalar.value >= 0x20 && scalar.value != 0x7F
+        }
+        if !printable.isEmpty { session?.send(ScrcpyControl.text(String(printable))) }
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        markedString = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+    }
+
+    func unmarkText() {
+        markedString = ""
+    }
+
+    func hasMarkedText() -> Bool { !markedString.isEmpty }
+
+    func markedRange() -> NSRange {
+        markedString.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: markedString.utf16.count)
+    }
+
+    func selectedRange() -> NSRange { NSRange(location: markedString.utf16.count, length: 0) }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    /// Where an input method's candidate window goes: low in the window, where the phone's keyboard would be
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        let local = NSRect(x: bounds.midX, y: max(0, bounds.height - 80), width: 1, height: 20)
+        guard let window else { return .zero }
+        return window.convertToScreen(convert(local, to: nil))
+    }
+
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+
+    override func doCommand(by selector: Selector) {
+        // Commands such as moving the cursor aren't typing; the keys that matter were sent as keys already
     }
 
     private func sendKey(_ event: NSEvent, down: Bool) {
@@ -715,13 +849,5 @@ final class MirrorVideoNSView: NSView {
             }
             return
         }
-        // Typing: send the characters themselves, so every layout and language comes out right
-        guard down, let text = event.characters, !text.isEmpty else { return }
-        let printable = text.filter { character in
-            guard let scalar = character.unicodeScalars.first else { return false }
-            // Arrow and function keys come through as private-use characters
-            return !(0xF700...0xF8FF).contains(scalar.value) && scalar.value >= 0x20 && scalar.value != 0x7F
-        }
-        if !printable.isEmpty { session?.send(ScrcpyControl.text(String(printable))) }
     }
 }

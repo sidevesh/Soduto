@@ -35,6 +35,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         tabs.addTabViewItem(Self.tab("Control", symbol: "cursorarrow.motionlines", view: ControlSettingsView(model: model)))
         tabs.addTabViewItem(Self.tab("Run Commands", symbol: "apple.terminal", view: RunCommandsView(viewModel: runCommandsModel).frame(width: 520, height: 420)))
         tabs.addTabViewItem(Self.tab("Calls", symbol: "phone", view: CallsSettingsView(manager: .shared)))
+        tabs.addTabViewItem(Self.tab("Mirroring", symbol: "iphone.gen3", view: MirroringSettingsView()))
         tabs.addTabViewItem(Self.tab("Updates", symbol: "arrow.triangle.2.circlepath", view: UpdatesSettingsView(model: model)))
 
         self.tabController = tabs
