@@ -825,7 +825,7 @@ final class MirrorVideoNSView: NSView, NSTextInputClient {
 
     func characterIndex(for point: NSPoint) -> Int { NSNotFound }
 
-    func doCommand(by selector: Selector) {
+    override func doCommand(by selector: Selector) {
         // Commands such as moving the cursor aren't typing; the keys that matter were sent as keys already
     }
 
