@@ -590,6 +590,7 @@ final class MirrorVideoNSView: NSView, NSTextInputClient {
     private var lastTouch: (x: Int, y: Int) = (0, 0)
     private var pinchBase: Double = 0
     private var pinching = false
+    private var lastMoveSent: TimeInterval = 0
     /// What an input method is composing (a dead key's accent, a Pinyin syllable...), not yet typed on the phone
     private var markedString = ""
     /// Keys whose press went to an input method, so their release isn't sent to the phone alone
@@ -654,7 +655,12 @@ final class MirrorVideoNSView: NSView, NSTextInputClient {
 
     override func mouseDragged(with event: NSEvent) {
         guard touching, let point = phonePoint(event) else { return }
+        // A mouse reports far more often than the phone's screen redraws: send a move every 8 ms at most (the
+        // release always carries the final position)
         lastTouch = point
+        let now = event.timestamp
+        guard now - lastMoveSent >= 0.008 else { return }
+        lastMoveSent = now
         sendTouch(ScrcpyControl.actionMove, point, pressure: 1, button: 0, buttons: ScrcpyControl.buttonPrimary)
     }
 

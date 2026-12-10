@@ -222,11 +222,8 @@ enum ScrcpyControl {
         case injectTouch = 2
         case injectScroll = 3
         case backOrScreenOn = 4
-        case expandNotificationPanel = 5
-        case collapsePanels = 7
         case getClipboard = 8
         case setClipboard = 9
-        case resetVideo = 17
         case startApp = 16
         case resizeDisplay = 21
     }
@@ -278,9 +275,6 @@ enum ScrcpyControl {
         return out
     }
 
-    static func expandNotificationPanel() -> Data { header(.expandNotificationPanel) }
-    static func collapsePanels() -> Data { header(.collapsePanels) }
-    static func resetVideo() -> Data { header(.resetVideo) }
 
     /// Press the phone's COPY (1) or CUT (2) key; the copied text comes back as a clipboard message
     static func getClipboard(copyKey: UInt8) -> Data {
