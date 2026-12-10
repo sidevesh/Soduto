@@ -129,7 +129,8 @@ public class MirrorService: Service, DownloadTaskDelegate {
         var actions = [ServiceAction(id: ActionId.open.rawValue, title: "Mirror Phone",
                                      description: "Show and control the phone in a window",
                                      service: self, device: device, imageName: "iphone.gen3")]
-        let open = MainActor.assumeIsolated { self.windows.keys.contains { $0.device == device.id } }
+        // The window list belongs to the main thread; anywhere else the menu simply doesn't offer a second window
+        let open = Thread.isMainThread && MainActor.assumeIsolated { self.windows.keys.contains { $0.device == device.id } }
         if open {
             actions.append(ServiceAction(id: ActionId.newWindow.rawValue, title: "New Phone Window",
                                          description: "Open another app in a window of its own",
