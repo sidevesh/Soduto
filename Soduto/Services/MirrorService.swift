@@ -257,14 +257,6 @@ final class MirrorSession: ObservableObject {
         case ended
     }
 
-    struct PhoneStatus: Equatable {
-        var shizukuInstalled = false
-        var shizukuRunning = false
-        var shizukuPermission = false
-        var sdk = 0
-        var model = ""
-    }
-
     struct App: Identifiable, Hashable {
         let id: String // package name
         let label: String
@@ -276,7 +268,6 @@ final class MirrorSession: ObservableObject {
     // MARK: Published
 
     @Published private(set) var phase: Phase = .starting
-    @Published private(set) var phoneStatus = PhoneStatus()
     @Published private(set) var failureLog: String?
     @Published var apps: [App] = []
     /// The size of the picture in the phone's pixels (what touch positions are measured in)
@@ -286,7 +277,7 @@ final class MirrorSession: ObservableObject {
     @Published var chromeVisible = true
     /// How large the apps appear: below 1 they are smaller and more fits, above 1 they are larger
     @Published private(set) var zoom: Double = {
-        let saved = UserDefaults.standard.double(forKey: "MirrorZoom")
+        let saved = UserDefaults.standard.double(forKey: MirrorSettings.zoomKey)
         return saved >= 0.5 && saved <= 2 ? saved : 1
     }()
     /// The app last started here, for the window's title
@@ -314,6 +305,8 @@ final class MirrorSession: ObservableObject {
     private var clipboardTimer: Timer?
     private var lastPasteboardChange = NSPasteboard.general.changeCount
     private var lastResize: (width: Int, height: Int)?
+    private var pendingControl = Data()
+    private var flushScheduled = false
 
     var deviceName: String { device.name }
 
@@ -350,6 +343,7 @@ final class MirrorSession: ObservableObject {
     }
 
     func stop() {
+        pendingControl = Data()
         service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: [
             "action": "stop" as AnyObject,
             "session": NSNumber(value: id),
@@ -376,14 +370,6 @@ final class MirrorSession: ObservableObject {
     // MARK: Packets in
 
     func apply(status body: DataPacket.Body) {
-        var newStatus = PhoneStatus()
-        newStatus.shizukuInstalled = (body["shizukuInstalled"] as? NSNumber)?.boolValue ?? false
-        newStatus.shizukuRunning = (body["shizukuRunning"] as? NSNumber)?.boolValue ?? false
-        newStatus.shizukuPermission = (body["shizukuPermission"] as? NSNumber)?.boolValue ?? false
-        newStatus.sdk = (body["sdk"] as? NSNumber)?.intValue ?? 0
-        newStatus.model = body["model"] as? String ?? ""
-        phoneStatus = newStatus
-
         switch body["state"] as? String {
         case "running":
             phase = .running
@@ -449,10 +435,26 @@ final class MirrorSession: ObservableObject {
 
     // MARK: Control
 
+    /// Queues a control message. Messages queued within a few milliseconds leave in one packet: the phone writes
+    /// them to the server's socket one after the other, which is the same as separate packets but a dragging
+    /// pointer no longer costs a packet (and an encryption) for every event.
     func send(_ message: Data) {
         guard phase == .running || phase == .starting else { return }
+        pendingControl.append(message)
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [weak self] in
+            MainActor.assumeIsolated { self?.flushControl() }
+        }
+    }
+
+    private func flushControl() {
+        flushScheduled = false
+        guard !pendingControl.isEmpty else { return }
+        let data = pendingControl
+        pendingControl = Data()
         service?.send(DataPacket(type: DataPacket.mirrorControlPacketType, body: [
-            "data": message.base64EncodedString() as AnyObject,
+            "data": data.base64EncodedString() as AnyObject,
             "session": NSNumber(value: id),
         ]), to: device)
     }
@@ -497,7 +499,7 @@ final class MirrorSession: ObservableObject {
     private func setZoom(_ value: Double) {
         guard value != zoom else { return }
         zoom = value
-        UserDefaults.standard.set(value, forKey: "MirrorZoom")
+        UserDefaults.standard.set(value, forKey: MirrorSettings.zoomKey)
         // The window stays as it is; the phone gets a display with more or fewer pixels, so the apps scale
         lastResize = nil
         resize(widthPoints: CGFloat(lastPoints.width), heightPoints: CGFloat(lastPoints.height))
@@ -509,8 +511,9 @@ final class MirrorSession: ObservableObject {
     /// by itself (scrcpy's server sends every change)
     private func beginClipboardSync() {
         guard clipboardTimer == nil else { return }
+        // Only what is copied from now on goes to the phone: whatever was on the clipboard before is the user's
+        // business until they copy or paste in this window
         lastPasteboardChange = NSPasteboard.general.changeCount
-        pushPasteboard()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pushPasteboardIfChanged() }
         }
@@ -565,6 +568,7 @@ enum MirrorSettings {
     static let bitrateKey = "MirrorBitrateMbps"
     static let audioKey = "MirrorAudio"
     static let keepAwakeKey = "MirrorKeepAwake"
+    static let zoomKey = "MirrorZoom"
 
     static var frameRate: Int {
         let value = UserDefaults.standard.integer(forKey: frameRateKey)
