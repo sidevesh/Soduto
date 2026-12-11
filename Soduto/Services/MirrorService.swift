@@ -19,6 +19,14 @@ import os
 /// alone. Its video arrives here as a packet payload (a live H.264 stream), the control channel (input, clipboard,
 /// starting apps, resizing) goes back and forth in packets. Other KDE Connect clients don't declare the request
 /// packet, so for them the feature doesn't exist.
+/// A count shared between the network thread and the video queue
+private final class ByteCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return bytes }
+    func add(_ amount: Int) { lock.lock(); bytes += amount; lock.unlock() }
+}
+
 public class MirrorService: Service, DownloadTaskDelegate {
 
     // MARK: Types
@@ -410,7 +418,21 @@ final class MirrorSession: ObservableObject {
             }
         }
         parser.onConfig = { renderer.configure(fromAnnexB: $0) }
+        // If the Mac falls behind (asleep, busy), the bytes waiting to be read pile up. Frames can't be dropped one by
+        // one (each depends on the last), so everything is skipped until the next key frame, which is asked for.
+        let backlog = ByteCounter()
+        var skipping = false
         parser.onFrame = { [weak self] frame in
+            if backlog.value > Self.maxVideoBacklog, !skipping {
+                skipping = true
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.send(ScrcpyControl.resetVideo()) }
+                }
+            }
+            if skipping {
+                guard frame.isKeyFrame, backlog.value <= Self.maxVideoBacklog else { return }
+                skipping = false
+            }
             let first = renderer.display(frame)
             if first {
                 DispatchQueue.main.async {
@@ -420,9 +442,16 @@ final class MirrorSession: ObservableObject {
         }
         let queue = videoQueue
         task.start(withDataHandler: { data in
-            queue.async { parser.feed(data) }
+            backlog.add(data.count)
+            queue.async {
+                parser.feed(data)
+                backlog.add(-data.count)
+            }
         })
     }
+
+    /// Video bytes waiting to be read before frames are skipped: about a second and a half at 16 Mbit/s
+    private static let maxVideoBacklog = 3 * 1024 * 1024
 
     func videoEnded() {
         videoTask = nil

@@ -224,6 +224,7 @@ enum ScrcpyControl {
         case backOrScreenOn = 4
         case getClipboard = 8
         case setClipboard = 9
+        case resetVideo = 17
         case startApp = 16
         case resizeDisplay = 21
     }
@@ -268,6 +269,9 @@ enum ScrcpyControl {
         out.append(int32: 0)
         return out
     }
+
+    /// Asks the server to start the video over: a configuration and a key frame follow straight away
+    static func resetVideo() -> Data { header(.resetVideo) }
 
     static func back(action: UInt8) -> Data {
         var out = header(.backOrScreenOn)
