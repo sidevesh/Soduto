@@ -222,7 +222,9 @@ enum ScrcpyControl {
         case injectTouch = 2
         case injectScroll = 3
         case backOrScreenOn = 4
+        case expandNotificationPanel = 5
         case getClipboard = 8
+        case setDisplayPower = 10
         case setClipboard = 9
         case resetVideo = 17
         case startApp = 16
@@ -272,6 +274,16 @@ enum ScrcpyControl {
 
     /// Asks the server to start the video over: a configuration and a key frame follow straight away
     static func resetVideo() -> Data { header(.resetVideo) }
+
+    /// Pulls down the phone's notification shade
+    static func expandNotificationPanel() -> Data { header(.expandNotificationPanel) }
+
+    /// Turns the phone's own screen on or off (the mirroring carries on either way)
+    static func setDisplayPower(on: Bool) -> Data {
+        var out = header(.setDisplayPower)
+        out.append(on ? 1 : 0)
+        return out
+    }
 
     static func back(action: UInt8) -> Data {
         var out = header(.backOrScreenOn)

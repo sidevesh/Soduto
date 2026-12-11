@@ -28,6 +28,9 @@ final class ByteCounter: @unchecked Sendable {
 @MainActor
 final class MirrorSession: ObservableObject {
 
+    /// What a window shows: the phone's apps on a virtual display of their own, or the phone's own screen
+    enum Mode { case apps, screen }
+
     enum Phase: Equatable {
         /// Asked for, waiting for the phone to answer
         case starting
@@ -54,6 +57,10 @@ final class MirrorSession: ObservableObject {
     @Published private(set) var videoSize: CGSize = .zero
     @Published private(set) var hasPicture = false
     @Published var launcherVisible = true
+    /// Trouble the phone reported while mirroring carries on (a code, see the notice banner)
+    @Published var notice: String?
+    /// Whether the phone's own screen is turned off (screen windows)
+    @Published private(set) var phoneScreenOff = false
     @Published var chromeVisible = true
     /// How large the apps appear: below 1 they are smaller and more fits, above 1 they are larger
     @Published private(set) var zoom: Double = {
@@ -67,6 +74,11 @@ final class MirrorSession: ObservableObject {
 
     let device: Device
     let id: Int
+    let mode: Mode
+    /// An app to start as soon as the phone is ready (when opened from the Phone Apps menu)
+    var pendingApp: String?
+    var onSwitchToScreen: (() -> Void)?
+    private var screenOffSent = false
     /// The phone's sound, shared by all of this phone's windows (nil when it is turned off in Settings)
     let audio: MirrorAudioSource?
     var onNewWindow: (() -> Void)?
@@ -91,9 +103,11 @@ final class MirrorSession: ObservableObject {
 
     var deviceName: String { device.name }
 
-    init(device: Device, id: Int, service: MirrorService, audio: MirrorAudioSource?) {
+    init(device: Device, id: Int, service: MirrorService, audio: MirrorAudioSource?, mode: Mode = .apps) {
         self.device = device
         self.id = id
+        self.mode = mode
+        self.launcherVisible = mode == .apps
         self.audio = audio
         self.service = service
         deviceMessages.onMessage = { [weak self] message in
@@ -111,6 +125,8 @@ final class MirrorSession: ObservableObject {
         lastResize = (width, height)
         service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: [
             "action": "start" as AnyObject,
+            "mode": (mode == .screen ? "screen" : "apps") as AnyObject,
+            "maxSize": NSNumber(value: 1920),
             "width": NSNumber(value: width),
             "height": NSNumber(value: height),
             "dpi": NSNumber(value: MirrorSession.dpi),
@@ -151,10 +167,19 @@ final class MirrorSession: ObservableObject {
     // MARK: Packets in
 
     func apply(status body: DataPacket.Body) {
+        if let code = body["notice"] as? String { notice = code }
         switch body["state"] as? String {
         case "running":
             phase = .running
             beginClipboardSync()
+            if mode == .screen, MirrorSettings.screenOff, !screenOffSent {
+                screenOffSent = true
+                setPhoneScreen(on: false)
+            }
+            if let package = pendingApp, let app = apps.first(where: { $0.id == package }) {
+                pendingApp = nil
+                startApp(app)
+            }
         case "error":
             failureLog = body["log"] as? String
             phase = .failed(body["error"] as? String ?? "unknown")
@@ -267,18 +292,48 @@ final class MirrorSession: ObservableObject {
         launcherVisible = false
     }
 
+    /// The phone's Home key, for windows of the phone's own screen
+    func pressHome() {
+        send(ScrcpyControl.key(action: ScrcpyControl.actionDown, keycode: AndroidKey.home))
+        send(ScrcpyControl.key(action: ScrcpyControl.actionUp, keycode: AndroidKey.home))
+    }
+
+    func showRecents() {
+        send(ScrcpyControl.key(action: ScrcpyControl.actionDown, keycode: AndroidKey.appSwitch))
+        send(ScrcpyControl.key(action: ScrcpyControl.actionUp, keycode: AndroidKey.appSwitch))
+    }
+
+    func showNotifications() {
+        send(ScrcpyControl.expandNotificationPanel())
+    }
+
+    func setPhoneScreen(on: Bool) {
+        phoneScreenOff = !on
+        send(ScrcpyControl.setDisplayPower(on: on))
+    }
+
+    func dismissNotice() {
+        notice = nil
+    }
+
     func goBack() {
         send(ScrcpyControl.back(action: ScrcpyControl.actionDown))
         send(ScrcpyControl.back(action: ScrcpyControl.actionUp))
     }
 
     func showLauncher() {
+        if mode == .screen {
+            pressHome()
+            return
+        }
         launcherVisible = true
         onNeedApps?()
     }
 
     /// The window changed size: the phone's virtual display follows it
     func resize(widthPoints: CGFloat, heightPoints: CGFloat) {
+        // The phone's own screen has the size it has
+        guard mode == .apps else { return }
         lastPoints = (Double(widthPoints), Double(heightPoints))
         let width = Int(Double(widthPoints) * pixelsPerPoint)
         let height = Int(Double(heightPoints) * pixelsPerPoint)
@@ -300,7 +355,7 @@ final class MirrorSession: ObservableObject {
     }
 
     private func setZoom(_ value: Double) {
-        guard value != zoom else { return }
+        guard mode == .apps, value != zoom else { return }
         zoom = value
         UserDefaults.standard.set(value, forKey: MirrorSettings.zoomKey)
         // The window stays as it is; the phone gets a display with more or fewer pixels, so the apps scale
