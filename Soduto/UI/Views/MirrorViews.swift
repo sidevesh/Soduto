@@ -493,64 +493,75 @@ private struct MirrorStatusView: View {
         case .running:
             EmptyView()
         case .ended:
-            message(title: "Mirroring ended", detail: "The phone stopped sharing its screen.", action: ("Start Again", true))
+            message(Notice(title: "Mirroring ended", detail: "The phone stopped sharing its screen.", retryLabel: "Start Again"))
         case .failed(let code):
             failure(code)
         }
     }
 
-    private func failure(_ code: String) -> some View {
-        switch code {
-        case "shizuku_not_installed":
-            return AnyView(message(title: "Shizuku is needed",
-                                   detail: "Phone Mirroring runs through Shizuku. Install it on the phone, start it, and allow Soduto when it asks.",
-                                   action: ("Try Again", true),
-                                   link: ("Get Shizuku", "https://shizuku.rikka.app/download/")))
-        case "shizuku_not_running":
-            return AnyView(message(title: "Start Shizuku on the phone",
-                                   detail: "Open Shizuku on the phone and start it (with Wireless debugging, or root). Then try again.",
-                                   action: ("Try Again", true)))
-        case "shizuku_needs_permission":
-            return AnyView(message(title: "Allow Soduto in Shizuku",
-                                   detail: "Shizuku is asking on the phone. Tap Allow, and mirroring starts by itself.",
-                                   action: ("Try Again", true)))
-        case "adb_needs_pairing":
-            return AnyView(message(title: "Pair Soduto with the phone",
-                                   detail: "Without Shizuku, Phone Mirroring uses the phone\u{2019}s Wireless debugging. On the phone open Settings \u{2192} Developer options \u{2192} Wireless debugging \u{2192} Pair device with pairing code, then enter the code in the Soduto notification. Mirroring starts by itself. (Or install Shizuku, which needs no pairing.)",
-                                   action: ("Try Again", true)))
-        case "adb_unreachable":
-            return AnyView(message(title: "Turn on Wireless debugging",
-                                   detail: "Switch on Wireless debugging in the phone\u{2019}s Developer options. The phone has to be on Wi-Fi. Then try again.",
-                                   action: ("Try Again", true)))
-        case "shizuku_outdated":
-            return AnyView(message(title: "Update Shizuku", detail: "The Shizuku on the phone is too old. Update it and try again.", action: ("Try Again", true)))
-        case "unsupported_android":
-            return AnyView(message(title: "Android 10 or later needed",
-                                   detail: "Phone Mirroring needs virtual displays, which came with Android 10.", action: nil))
-        case "in_use":
-            return AnyView(message(title: "In use", detail: "The phone is already being mirrored to another computer.", action: ("Try Again", true)))
-        default:
-            return AnyView(message(title: "Couldn\u{2019}t start mirroring",
-                                   detail: session.failureLog.map { String($0.suffix(400)) } ?? "The phone couldn\u{2019}t start its screen sharing (\(code)).",
-                                   action: ("Try Again", true)))
-        }
+    /// What the window tells the user when there is nothing to show yet
+    private struct Notice {
+        let title: String
+        let detail: String
+        var retryLabel: String? = "Try Again"
+        var link: (label: String, url: String)?
     }
 
-    private func message(title: String, detail: String, action: (String, Bool)?, link: (String, String)? = nil) -> some View {
+    /// The phone's error codes, in plain words (see the Phone Mirroring section of protocol-extensions.md)
+    private static let notices: [String: Notice] = [
+        "shizuku_not_installed": Notice(
+            title: "Shizuku is needed",
+            detail: "Phone Mirroring runs through Shizuku. Install it on the phone, start it, and allow Soduto when it asks.",
+            link: ("Get Shizuku", "https://shizuku.rikka.app/download/")),
+        "shizuku_not_running": Notice(
+            title: "Start Shizuku on the phone",
+            detail: "Open Shizuku on the phone and start it (with Wireless debugging, or root). Then try again."),
+        "shizuku_needs_permission": Notice(
+            title: "Allow Soduto in Shizuku",
+            detail: "Shizuku is asking on the phone. Tap Allow, and mirroring starts by itself."),
+        "shizuku_outdated": Notice(
+            title: "Update Shizuku",
+            detail: "The Shizuku on the phone is too old. Update it and try again."),
+        "adb_needs_pairing": Notice(
+            title: "Pair Soduto with the phone",
+            detail: "Without Shizuku, Phone Mirroring uses the phone\u{2019}s Wireless debugging. On the phone open Settings \u{2192} Developer options \u{2192} Wireless debugging \u{2192} Pair device with pairing code, then enter the code in the Soduto notification. Mirroring starts by itself. (Or install Shizuku, which needs no pairing.)"),
+        "adb_unreachable": Notice(
+            title: "Turn on Wireless debugging",
+            detail: "Switch on Wireless debugging in the phone\u{2019}s Developer options. The phone has to be on Wi-Fi. Then try again."),
+        "unsupported_android": Notice(
+            title: "Android 10 or later needed",
+            detail: "Phone Mirroring needs virtual displays, which came with Android 10.",
+            retryLabel: nil),
+        "too_many_windows": Notice(
+            title: "Too many windows",
+            detail: "The phone can show up to four windows at once. Close one and try again."),
+        "in_use": Notice(
+            title: "In use",
+            detail: "The phone is already being mirrored to another computer."),
+    ]
+
+    private func failure(_ code: String) -> some View {
+        let notice = Self.notices[code] ?? Notice(
+            title: "Couldn\u{2019}t start mirroring",
+            detail: session.failureLog.map { String($0.suffix(400)) } ?? "The phone couldn\u{2019}t start its screen sharing (\(code)).")
+        return message(notice)
+    }
+
+    private func message(_ notice: Notice) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "iphone.gen3").font(.system(size: 30)).foregroundStyle(.white.opacity(0.6))
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-            Text(detail)
+            Text(notice.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            Text(notice.detail)
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                if let link, let url = URL(string: link.1) {
-                    Button(link.0) { NSWorkspace.shared.open(url) }
+                if let link = notice.link, let url = URL(string: link.url) {
+                    Button(link.label) { NSWorkspace.shared.open(url) }
                 }
-                if let action {
-                    Button(action.0) {
+                if let label = notice.retryLabel {
+                    Button(label) {
                         session.retry(width: Int(Double(size.width) * session.pixelsPerPoint),
                                       height: Int(Double(size.height) * session.pixelsPerPoint))
                     }
