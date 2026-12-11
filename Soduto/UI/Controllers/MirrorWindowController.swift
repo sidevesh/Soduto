@@ -65,11 +65,18 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
         window.contentView = NSHostingView(rootView: MirrorRootView(session: session))
         window.delegate = self
         window.center()
-        if offset == 0 {
+        if offset == 0 && session.mode == .apps {
             window.setFrameAutosaveName("PhoneMirroringWindow")
         } else {
             let origin = window.frame.origin
             window.setFrameOrigin(NSPoint(x: origin.x + CGFloat(offset) * 32, y: origin.y - CGFloat(offset) * 32))
+        }
+        if session.mode == .screen {
+            // The phone's own screen has a shape of its own: the window takes it, and keeps it when resized
+            session.$videoSize
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] size in self?.fit(toVideo: size) }
+                .store(in: &cancellables)
         }
         session.onPreset = { [weak self] preset in self?.apply(preset) }
         session.onRotate = { [weak self] in self?.rotate() }
@@ -115,6 +122,24 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
         frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
         frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.height)
         window.setFrame(frame, display: true, animate: true)
+    }
+
+    /// The shape of the phone's screen (width over height), once the picture has arrived
+    private var videoAspect: CGFloat?
+
+    private func fit(toVideo size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let aspect = size.width / size.height
+        guard videoAspect.map({ abs($0 - aspect) > 0.001 }) ?? true, let content = window.contentView?.bounds.size else { return }
+        videoAspect = aspect
+        setContentSize(NSSize(width: content.height * aspect, height: content.height))
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard session.mode == .screen, let aspect = videoAspect, let content = window.contentView?.bounds.size else { return frameSize }
+        let extra = NSSize(width: window.frame.width - content.width, height: window.frame.height - content.height)
+        let width = frameSize.width - extra.width
+        return NSSize(width: frameSize.width, height: (width / aspect).rounded() + extra.height)
     }
 
     private func apply(_ preset: MirrorSizePreset) {

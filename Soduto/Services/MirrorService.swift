@@ -26,6 +26,9 @@ public class MirrorService: Service, DownloadTaskDelegate {
     enum ActionId: ServiceAction.Id {
         case open
         case newWindow
+        case mirrorScreen
+        case apps
+        case openApp
     }
 
     /// One mirroring window: the phone and the session number the phone knows it by
@@ -122,7 +125,9 @@ public class MirrorService: Service, DownloadTaskDelegate {
     }
 
     public func setup(for device: Device) {
-        // Nothing to do until a window is opened
+        // Fetch the phone's apps now, so the Phone Apps menu has them by the time it is opened
+        guard device.incomingCapabilities.contains(DataPacket.mirrorAppsRequestPacketType) else { return }
+        MainActor.assumeIsolated { self.request(appsFor: device, minAge: 60) }
     }
 
     public func cleanup(for device: Device) {
@@ -132,9 +137,14 @@ public class MirrorService: Service, DownloadTaskDelegate {
     public func actions(for device: Device) -> [ServiceAction] {
         guard device.pairingStatus == .Paired else { return [] }
         guard device.incomingCapabilities.contains(DataPacket.mirrorRequestPacketType) else { return [] }
-        var actions = [ServiceAction(id: ActionId.open.rawValue, title: "Mirror Phone",
-                                     description: "Show and control the phone in a window",
-                                     service: self, device: device, imageName: "iphone.gen3")]
+        var actions = [
+            ServiceAction(id: ActionId.open.rawValue, title: "Mirror Phone",
+                          description: "Show and control the phone's apps in a window",
+                          service: self, device: device, imageName: "iphone.gen3"),
+            ServiceAction(id: ActionId.mirrorScreen.rawValue, title: "Mirror Phone Screen",
+                          description: "Show and control the phone's own screen",
+                          service: self, device: device, imageName: "rectangle.on.rectangle"),
+        ]
         // The window list belongs to the main thread; anywhere else the menu simply doesn't offer a second window
         let open = Thread.isMainThread && MainActor.assumeIsolated { self.windows.keys.contains { $0.device == device.id } }
         if open {
@@ -142,12 +152,30 @@ public class MirrorService: Service, DownloadTaskDelegate {
                                          description: "Open another app in a window of its own",
                                          service: self, device: device, imageName: "plus.rectangle.on.rectangle"))
         }
+        // The phone's apps, to open one straight in a window of its own (the list is fetched when the phone connects)
+        let apps = Thread.isMainThread ? MainActor.assumeIsolated { self.appsCache[device.id] ?? [] } : []
+        if !apps.isEmpty {
+            let children = apps.map { app in
+                ServiceAction(id: ActionId.openApp.rawValue, title: app.label, description: "Open \(app.label) in a window",
+                              service: self, device: device, userInfo: ["package": app.id])
+            }
+            actions.append(ServiceAction(id: ActionId.apps.rawValue, title: "Phone Apps", description: "Open one of the phone's apps in a window",
+                                         service: self, device: device, children: children, imageName: "square.grid.2x2"))
+        }
         return actions
     }
 
     public func performAction(_ id: ServiceAction.Id, forDevice device: Device, userInfo: [String: Any]?) {
         guard let action = ActionId(rawValue: id) else { return }
-        MainActor.assumeIsolated { self.open(device: device, newWindow: action == .newWindow) }
+        MainActor.assumeIsolated {
+            switch action {
+            case .open: self.open(device: device)
+            case .newWindow: self.open(device: device, newWindow: true)
+            case .mirrorScreen: self.open(device: device, mode: .screen)
+            case .openApp: self.open(device: device, newWindow: true, startApp: userInfo?["package"] as? String)
+            case .apps: break
+            }
+        }
     }
 
     // MARK: Windows and sessions
@@ -155,9 +183,9 @@ public class MirrorService: Service, DownloadTaskDelegate {
     /// Opens a mirroring window for a device: the first one, or another one when `newWindow` is set. Without it,
     /// an open window is brought forward instead. Every window is a session of its own on the phone.
     @MainActor
-    func open(device: Device, newWindow: Bool = false) {
+    func open(device: Device, mode: MirrorSession.Mode = .apps, newWindow: Bool = false, startApp: String? = nil) {
         let existing = windows.filter { $0.key.device == device.id }
-        if !newWindow, let first = existing.min(by: { $0.key.session < $1.key.session }) {
+        if !newWindow, let first = existing.filter({ sessions[$0.key]?.mode == mode }).min(by: { $0.key.session < $1.key.session }) {
             first.value.show()
             return
         }
@@ -172,9 +200,14 @@ public class MirrorService: Service, DownloadTaskDelegate {
             if audioUsers[device.id, default: 0] == 0 { audio?.start() }
             audioUsers[device.id, default: 0] += 1
         }
-        let session = MirrorSession(device: device, id: number, service: self, audio: audio)
+        let session = MirrorSession(device: device, id: number, service: self, audio: audio, mode: mode)
         session.apps = appsCache[device.id] ?? []
+        session.pendingApp = startApp
         session.onNewWindow = { [weak self] in self?.open(device: device, newWindow: true) }
+        session.onSwitchToScreen = { [weak self] in
+            self?.close(key)
+            self?.open(device: device, mode: .screen)
+        }
         session.onNeedApps = { [weak self] in self?.request(appsFor: device, minAge: 60) }
         sessions[key] = session
         let window = MirrorWindowController(session: session, offset: existing.count)
@@ -257,6 +290,7 @@ enum MirrorSettings {
     static let audioKey = "MirrorAudio"
     static let keepAwakeKey = "MirrorKeepAwake"
     static let zoomKey = "MirrorZoom"
+    static let screenOffKey = "MirrorScreenOff"
 
     static var frameRate: Int {
         let value = UserDefaults.standard.integer(forKey: frameRateKey)
@@ -268,6 +302,7 @@ enum MirrorSettings {
     }
     static var audioEnabled: Bool { UserDefaults.standard.object(forKey: audioKey) as? Bool ?? true }
     static var keepAwake: Bool { UserDefaults.standard.object(forKey: keepAwakeKey) as? Bool ?? true }
+    static var screenOff: Bool { UserDefaults.standard.object(forKey: screenOffKey) as? Bool ?? false }
 }
 
 
