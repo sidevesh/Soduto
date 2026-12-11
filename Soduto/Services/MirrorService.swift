@@ -73,6 +73,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
     private var windows: [Key: MirrorWindowController] = [:]
     private var nextSessionNumber: [Device.Id: Int] = [:]
     private var appsCache: [Device.Id: [MirrorSession.App]] = [:]
+    private var appsRequestedAt: [Device.Id: Date] = [:]
     private var appDownloads: [Int64: (collector: Collector, deviceId: Device.Id)] = [:]
     private var videoDownloads: [Int64: Key] = [:]
     private var audioDownloads: [Int64: Device.Id] = [:]
@@ -182,6 +183,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
         let session = MirrorSession(device: device, id: number, service: self, audio: audio)
         session.apps = appsCache[device.id] ?? []
         session.onNewWindow = { [weak self] in self?.open(device: device, newWindow: true) }
+        session.onNeedApps = { [weak self] in self?.request(appsFor: device, minAge: 60) }
         sessions[key] = session
         let window = MirrorWindowController(session: session, offset: existing.count)
         windows[key] = window
@@ -219,6 +221,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
         audioSources.removeValue(forKey: deviceId)?.stop()
         audioUsers.removeValue(forKey: deviceId)
         appsCache.removeValue(forKey: deviceId)
+        appsRequestedAt.removeValue(forKey: deviceId)
     }
 
     // MARK: Packets out
@@ -227,7 +230,11 @@ public class MirrorService: Service, DownloadTaskDelegate {
         device.send(packet)
     }
 
-    func request(appsFor device: Device) {
+    /// Asks the phone for its apps, unless that was done less than `minAge` seconds ago (apps get installed and
+    /// removed while the windows are open, so the Home grid asks again when it is opened)
+    func request(appsFor device: Device, minAge: TimeInterval = 0) {
+        if let last = appsRequestedAt[device.id], Date().timeIntervalSince(last) < minAge { return }
+        appsRequestedAt[device.id] = Date()
         device.send(DataPacket(type: DataPacket.mirrorAppsRequestPacketType, body: [:]))
     }
 
@@ -298,6 +305,7 @@ final class MirrorSession: ObservableObject {
     /// The phone's sound, shared by all of this phone's windows (nil when it is turned off in Settings)
     let audio: MirrorAudioSource?
     var onNewWindow: (() -> Void)?
+    var onNeedApps: (() -> Void)?
     var onPreset: ((MirrorSizePreset) -> Void)?
     var onRotate: (() -> Void)?
     /// Whether this is the window the user is working in (only that one pushes the Mac's clipboard)
@@ -501,6 +509,7 @@ final class MirrorSession: ObservableObject {
 
     func showLauncher() {
         launcherVisible = true
+        onNeedApps?()
     }
 
     /// The window changed size: the phone's virtual display follows it
