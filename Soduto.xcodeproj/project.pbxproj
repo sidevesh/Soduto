@@ -204,6 +204,10 @@
 		31C0A1212FB9000100E4A33F /* MirrorService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A1202FB9000100E4A33F /* MirrorService.swift */; };
 		31C0A1232FB9000100E4A33F /* ScrcpyProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A1222FB9000100E4A33F /* ScrcpyProtocol.swift */; };
 		31C0A1252FB9000100E4A33F /* MirrorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A1242FB9000100E4A33F /* MirrorViews.swift */; };
+		31C0A1272FB9000100E4A33F /* MirrorSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A1262FB9000100E4A33F /* MirrorSession.swift */; };
+		31C0A1292FB9000100E4A33F /* MirrorMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A1282FB9000100E4A33F /* MirrorMedia.swift */; };
+		31C0A12B2FB9000100E4A33F /* MirrorWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A12A2FB9000100E4A33F /* MirrorWindowController.swift */; };
+		31C0A12D2FB9000100E4A33F /* MirrorInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A12C2FB9000100E4A33F /* MirrorInputView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -465,6 +469,10 @@
 		31C0A1202FB9000100E4A33F /* MirrorService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorService.swift; sourceTree = "<group>"; };
 		31C0A1222FB9000100E4A33F /* ScrcpyProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrcpyProtocol.swift; sourceTree = "<group>"; };
 		31C0A1242FB9000100E4A33F /* MirrorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorViews.swift; sourceTree = "<group>"; };
+		31C0A1262FB9000100E4A33F /* MirrorSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorSession.swift; sourceTree = "<group>"; };
+		31C0A1282FB9000100E4A33F /* MirrorMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorMedia.swift; sourceTree = "<group>"; };
+		31C0A12A2FB9000100E4A33F /* MirrorWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorWindowController.swift; sourceTree = "<group>"; };
+		31C0A12C2FB9000100E4A33F /* MirrorInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorInputView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -665,6 +673,7 @@
 				4063A2191C9C3EA28241EBCB /* ControlOverlay.swift */,
 				3F7A143D4E3FDFB53BD0264A /* CallViews.swift */,
 				31C0A1242FB9000100E4A33F /* MirrorViews.swift */,
+				31C0A12C2FB9000100E4A33F /* MirrorInputView.swift */,
 				84651A731E59F9C900D17601 /* MenuView.swift */,
 				31F8A6032F4A53DC00CA5A61 /* PairingView.swift */,
 				317F93062FABDC0D00CDC0EC /* RemoteControlView.swift */,
@@ -683,6 +692,7 @@
 			children = (
 				31332A252F6CCD050085A93A /* DeviceDashboardWindowController.swift */,
 				2B7D26C08B62B1483AA9D504 /* SettingsWindowController.swift */,
+				31C0A12A2FB9000100E4A33F /* MirrorWindowController.swift */,
 				026BFB571F194D7D00D888E2 /* DeviceInfoWindowController.swift */,
 				842506721ED4CEF800AEE25F /* DeviceListController.swift */,
 				317F930C2FAE0F0600CDC0EC /* FindMyWindowController.swift */,
@@ -902,6 +912,8 @@
 				31C0A11E2FB9000100E4A33F /* CallLogService.swift */,
 				31C0A1222FB9000100E4A33F /* ScrcpyProtocol.swift */,
 				31C0A1202FB9000100E4A33F /* MirrorService.swift */,
+				31C0A1282FB9000100E4A33F /* MirrorMedia.swift */,
+				31C0A1262FB9000100E4A33F /* MirrorSession.swift */,
 				840FC2F81DEF6AF400AC4824 /* ClipboardService.swift */,
 				F8B2BB232DAFC87B00FFA284 /* ConnectivityReportService.swift */,
 				31D69A882FA7978E0086225A /* ContactsService.swift */,
@@ -1162,6 +1174,8 @@
 				31C0A11F2FB9000100E4A33F /* CallLogService.swift in Sources */,
 				31C0A1232FB9000100E4A33F /* ScrcpyProtocol.swift in Sources */,
 				31C0A1212FB9000100E4A33F /* MirrorService.swift in Sources */,
+				31C0A1292FB9000100E4A33F /* MirrorMedia.swift in Sources */,
+				31C0A1272FB9000100E4A33F /* MirrorSession.swift in Sources */,
 				311BC2912F28697500E4A33F /* UNMutableNotificationContent+Urgency.swift in Sources */,
 				3116838A2FB9867700B1AEF8 /* ConversationDetailView.swift in Sources */,
 				F80E30722DBE0D880047D068 /* RemoteControlService.swift in Sources */,
@@ -1170,6 +1184,7 @@
 				31332A292F6CCD4B0085A93A /* DeviceDashboardView.swift in Sources */,
 				31332A262F6CCD050085A93A /* DeviceDashboardWindowController.swift in Sources */,
 				3BE277380DCA521F1979D37D /* SettingsWindowController.swift in Sources */,
+				31C0A12B2FB9000100E4A33F /* MirrorWindowController.swift in Sources */,
 				F8B2BB242DAFC87B00FFA284 /* ConnectivityReportService.swift in Sources */,
 				0236B63C1F9936C80020DA9F /* AboutWindowController.swift in Sources */,
 				84FA45DB1DDDCB3D00EF3992 /* DeviceManager.swift in Sources */,
@@ -1265,6 +1280,7 @@
 				8317201B941613AE74A2AF42 /* ControlOverlay.swift in Sources */,
 				7788C9D21F9E324D8B26EC9C /* CallViews.swift in Sources */,
 				31C0A1252FB9000100E4A33F /* MirrorViews.swift in Sources */,
+				31C0A12D2FB9000100E4A33F /* MirrorInputView.swift in Sources */,
 				842B50571E4295D200969AA7 /* UnifiedTitlebarWindow.swift in Sources */,
 				8468BE001DEB7F97003B9925 /* NetworkUtils.swift in Sources */,
 				84D903A21DC696A600E61DA7 /* CertificateUtils.swift in Sources */,
