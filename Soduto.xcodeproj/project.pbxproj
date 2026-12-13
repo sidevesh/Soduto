@@ -208,6 +208,7 @@
 		31C0A1292FB9000100E4A33F /* MirrorMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A1282FB9000100E4A33F /* MirrorMedia.swift */; };
 		31C0A12B2FB9000100E4A33F /* MirrorWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A12A2FB9000100E4A33F /* MirrorWindowController.swift */; };
 		31C0A12D2FB9000100E4A33F /* MirrorInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A12C2FB9000100E4A33F /* MirrorInputView.swift */; };
+		31C0A12F2FB9000100E4A33F /* DockPresence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0A12E2FB9000100E4A33F /* DockPresence.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -473,6 +474,7 @@
 		31C0A1282FB9000100E4A33F /* MirrorMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorMedia.swift; sourceTree = "<group>"; };
 		31C0A12A2FB9000100E4A33F /* MirrorWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorWindowController.swift; sourceTree = "<group>"; };
 		31C0A12C2FB9000100E4A33F /* MirrorInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorInputView.swift; sourceTree = "<group>"; };
+		31C0A12E2FB9000100E4A33F /* DockPresence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockPresence.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -692,6 +694,7 @@
 			children = (
 				31332A252F6CCD050085A93A /* DeviceDashboardWindowController.swift */,
 				2B7D26C08B62B1483AA9D504 /* SettingsWindowController.swift */,
+				31C0A12E2FB9000100E4A33F /* DockPresence.swift */,
 				31C0A12A2FB9000100E4A33F /* MirrorWindowController.swift */,
 				026BFB571F194D7D00D888E2 /* DeviceInfoWindowController.swift */,
 				842506721ED4CEF800AEE25F /* DeviceListController.swift */,
@@ -1184,6 +1187,7 @@
 				31332A292F6CCD4B0085A93A /* DeviceDashboardView.swift in Sources */,
 				31332A262F6CCD050085A93A /* DeviceDashboardWindowController.swift in Sources */,
 				3BE277380DCA521F1979D37D /* SettingsWindowController.swift in Sources */,
+				31C0A12F2FB9000100E4A33F /* DockPresence.swift in Sources */,
 				31C0A12B2FB9000100E4A33F /* MirrorWindowController.swift in Sources */,
 				F8B2BB242DAFC87B00FFA284 /* ConnectivityReportService.swift in Sources */,
 				0236B63C1F9936C80020DA9F /* AboutWindowController.swift in Sources */,

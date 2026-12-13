@@ -99,18 +99,22 @@ final class CallWindows {
             let controller = NSHostingController(rootView: PhoneView(manager: .shared, model: phoneModel, history: .shared))
             controller.sizingOptions = []
             let window = NSWindow(contentViewController: controller)
-            window.title = "Phone"
+            window.title = "Soduto Phone"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
+            // See-through, so the window's side panel can blur what is behind it like the system's own apps
+            window.isOpaque = false
+            window.backgroundColor = .clear
             window.contentMinSize = NSSize(width: 640, height: 420)
             window.setContentSize(NSSize(width: 780, height: 560))
             window.setFrameAutosaveName("SodutoPhoneWindow2")
             window.center()
             phoneWindow = window
         }
+        if let phoneWindow { DockPresence.shared.enter(phoneWindow, icon: NSImage(named: "Phone")) }
         NSApp.activate(ignoringOtherApps: true)
         phoneWindow?.makeKeyAndOrderFront(nil)
         if keypad {
@@ -306,6 +310,23 @@ private struct GlassPill: ViewModifier {
     }
 }
 
+/// A blurred, see-through background: what is behind the window shows through, softened
+private struct VisualEffectBackground: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .sidebar
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.material = material
+    }
+}
+
 private struct PhoneView: View {
     @ObservedObject var manager: CallManager
     @ObservedObject var model: DialerModel
@@ -329,6 +350,8 @@ private struct PhoneView: View {
                     }
                 }
                 .frame(width: 320)
+                // A real blur of what is behind the window, like the sidebar of the system's apps
+                .background { VisualEffectBackground().ignoresSafeArea() }
                 Divider()
                 CallDetail(manager: manager, selection: selection, records: manager.phoneHistory ?? history.records)
             }
@@ -509,6 +532,7 @@ private struct PhoneView: View {
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .contentMargins(.top, 46, for: .scrollContent)
     }
 
@@ -619,8 +643,10 @@ private struct CallDetail: View {
 
     var body: some View {
         ZStack {
+            // Under the title bar too, so there is no dark strip at the top
             LinearGradient(colors: [Color(red: 0.75, green: 0.81, blue: 0.94), Color(red: 0.55, green: 0.61, blue: 0.85)],
                            startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
             if let selection {
                 // Scrolls when the window is too short for everything (the smallest size is 420 high)
                 GeometryReader { geometry in
