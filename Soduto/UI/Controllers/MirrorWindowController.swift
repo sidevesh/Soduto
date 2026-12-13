@@ -24,46 +24,91 @@ enum MirrorSizePreset {
     }
 }
 
-/// The Phone Mirroring window, in the spirit of iPhone Mirroring: just the phone, no title bar to speak of. The
-/// window buttons and the little toolbar fade away when the pointer isn't near the top, the window is resizable
-/// (the phone's virtual display follows its size, so apps re-lay themselves out), and a Home button shows a grid
-/// of every app on the phone to start from.
+/// A window without a title bar that can still take the keyboard
+private final class MirrorPhoneWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+/// The strip above the phone with the window buttons and the toolbar. It is a window of its own, attached above
+/// the phone's window, so it sits outside the picture instead of covering it.
+private final class MirrorChromePanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// The Phone Mirroring window, in the spirit of iPhone Mirroring: just the phone, nothing around it. When the
+/// pointer goes near the top, a strip with the window buttons and a small toolbar appears above the phone (not over
+/// it) and goes again when the pointer leaves. The window is resizable: the phone's virtual display follows its
+/// size, so apps lay themselves out again.
 @MainActor
 final class MirrorWindowController: NSObject, NSWindowDelegate {
 
     let session: MirrorSession
-    let window: NSWindow
+    private let window: NSWindow
+    private let chrome: MirrorChromePanel
     var onClose: (@MainActor () -> Void)?
 
+    private static let chromeHeight: CGFloat = 38
+    /// How near the top of the phone the pointer has to be to bring the strip up
+    private static let hoverZone: CGFloat = 56
+
     private var cancellables = Set<AnyCancellable>()
-    private var mouseMonitor: Any?
-    private var hideWork: DispatchWorkItem?
+    private var pointerTimer: Timer?
+    private var lastNear = Date.distantPast
     private var resizeWork: DispatchWorkItem?
+    private var dragStart: (mouse: NSPoint, origin: NSPoint)?
 
     /// How large the window's content is, in the pixels of the phone's virtual display
     var contentPixelSize: (width: Int, height: Int) {
-        let size = window.contentView?.bounds.size ?? .zero
+        let size = window.frame.size
         return (Int(Double(size.width) * session.pixelsPerPoint), Int(Double(size.height) * session.pixelsPerPoint))
     }
 
     /// `offset` is how many windows of this phone are already open: each new one is shifted a little
     init(session: MirrorSession, offset: Int = 0) {
         self.session = session
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 844),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
+        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        // Leave room above for the strip
+        let height = min(844, visible.height - Self.chromeHeight - 40)
+        window = MirrorPhoneWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: height),
+                                   styleMask: [.resizable, .closable, .miniaturizable],
+                                   backing: .buffered, defer: false)
+        chrome = MirrorChromePanel(contentRect: NSRect(x: 0, y: 0, width: 390, height: Self.chromeHeight),
+                                   styleMask: [.borderless, .nonactivatingPanel],
+                                   backing: .buffered, defer: false)
         super.init()
 
         window.title = session.deviceName
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
-        window.backgroundColor = .black
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = true
         window.acceptsMouseMovedEvents = true
         window.minSize = NSSize(width: 280, height: 400)
-        window.collectionBehavior = [.fullScreenPrimary]
-        window.contentView = NSHostingView(rootView: MirrorRootView(session: session))
+        let host = NSHostingView(rootView: MirrorRootView(session: session))
+        host.wantsLayer = true
+        host.layer?.cornerRadius = 12
+        host.layer?.cornerCurve = .continuous
+        host.layer?.masksToBounds = true
+        window.contentView = host
         window.delegate = self
+
+        chrome.isReleasedWhenClosed = false
+        chrome.isOpaque = false
+        chrome.backgroundColor = .clear
+        chrome.hasShadow = false
+        chrome.alphaValue = 0
+        chrome.ignoresMouseEvents = true
+        chrome.contentView = NSHostingView(rootView: MirrorChromeBar(
+            session: session,
+            onClose: { [weak self] in self?.window.close() },
+            onMinimize: { [weak self] in self?.window.miniaturize(nil) },
+            onZoom: { [weak self] in self?.window.zoom(nil) },
+            onDrag: { [weak self] in self?.dragWindow() },
+            onDragEnd: { [weak self] in self?.dragStart = nil }
+        ))
+
         window.center()
         if offset == 0 && session.mode == .apps {
             window.setFrameAutosaveName("PhoneMirroringWindow")
@@ -71,6 +116,11 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
             let origin = window.frame.origin
             window.setFrameOrigin(NSPoint(x: origin.x + CGFloat(offset) * 32, y: origin.y - CGFloat(offset) * 32))
         }
+        keepRoomForChrome()
+        window.addChildWindow(chrome, ordered: .above)
+        positionChrome()
+        session.windowWidth = window.frame.width
+
         if session.mode == .screen {
             // The phone's own screen has a shape of its own: the window takes it, and keeps it when resized
             session.$videoSize
@@ -88,10 +138,9 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
                 self.window.title = "\(label) \u{2013} \(session.deviceName)"
             }
             .store(in: &cancellables)
-
         session.$chromeVisible
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] visible in self?.setWindowButtons(visible: visible) }
+            .sink { [weak self] visible in self?.setChrome(visible: visible) }
             .store(in: &cancellables)
         session.$launcherVisible
             .receive(on: DispatchQueue.main)
@@ -104,23 +153,32 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
 
     /// Tells the session how large the window is, so zooming knows what to resize from
     func reportSize() {
-        guard let size = window.contentView?.bounds.size else { return }
+        let size = window.frame.size
         session.resize(widthPoints: size.width, heightPoints: size.height)
     }
 
     // MARK: Shape
 
-    /// Resizes the window's content to this size (shrunk to fit the screen), keeping its top-left corner
+    /// Moves the window down if the strip above it wouldn't fit on the screen
+    private func keepRoomForChrome() {
+        guard let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        var frame = window.frame
+        let limit = visible.maxY - Self.chromeHeight
+        if frame.maxY > limit {
+            frame.origin.y = max(visible.minY, limit - frame.height)
+            window.setFrame(frame, display: false)
+        }
+    }
+
+    /// Resizes the window to this size (shrunk to fit the screen), keeping its top-left corner
     private func setContentSize(_ wanted: NSSize) {
-        guard let content = window.contentView?.bounds.size, let screen = window.screen ?? NSScreen.main else { return }
-        let extra = NSSize(width: window.frame.width - content.width, height: window.frame.height - content.height)
+        guard let screen = window.screen ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
-        let fit = min(1, (visible.width - 24 - extra.width) / wanted.width, (visible.height - 24 - extra.height) / wanted.height)
+        let fit = min(1, (visible.width - 24) / wanted.width, (visible.height - Self.chromeHeight - 24) / wanted.height)
         let size = NSSize(width: (wanted.width * fit).rounded(), height: (wanted.height * fit).rounded())
-        var frame = NSRect(x: window.frame.minX, y: window.frame.maxY - (size.height + extra.height),
-                           width: size.width + extra.width, height: size.height + extra.height)
+        var frame = NSRect(x: window.frame.minX, y: window.frame.maxY - size.height, width: size.width, height: size.height)
         frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
-        frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.height)
+        frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - Self.chromeHeight - frame.height)
         window.setFrame(frame, display: true, animate: true)
     }
 
@@ -130,16 +188,15 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
     private func fit(toVideo size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         let aspect = size.width / size.height
-        guard videoAspect.map({ abs($0 - aspect) > 0.001 }) ?? true, let content = window.contentView?.bounds.size else { return }
+        guard videoAspect.map({ abs($0 - aspect) > 0.001 }) ?? true else { return }
         videoAspect = aspect
-        setContentSize(NSSize(width: content.height * aspect, height: content.height))
+        let height = window.frame.height
+        setContentSize(NSSize(width: height * aspect, height: height))
     }
 
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
-        guard session.mode == .screen, let aspect = videoAspect, let content = window.contentView?.bounds.size else { return frameSize }
-        let extra = NSSize(width: window.frame.width - content.width, height: window.frame.height - content.height)
-        let width = frameSize.width - extra.width
-        return NSSize(width: frameSize.width, height: (width / aspect).rounded() + extra.height)
+        guard session.mode == .screen, let aspect = videoAspect else { return frameSize }
+        return NSSize(width: frameSize.width, height: (frameSize.width / aspect).rounded())
     }
 
     private func apply(_ preset: MirrorSizePreset) {
@@ -147,13 +204,15 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
     }
 
     private func rotate() {
-        guard let size = window.contentView?.bounds.size else { return }
+        let size = window.frame.size
         setContentSize(NSSize(width: size.height, height: size.width))
     }
 
     func show() {
+        DockPresence.shared.enter(window)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        window.invalidateShadow()
         startWatchingPointer()
         revealChrome(for: 3)
     }
@@ -161,53 +220,71 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
     func close() {
         stopWatchingPointer()
         window.delegate = nil
+        window.removeChildWindow(chrome)
+        chrome.orderOut(nil)
         window.close()
     }
 
     // MARK: Chrome
 
-    private func setWindowButtons(visible: Bool) {
-        let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+    /// The strip goes right above the phone's window, or over its top edge where the screen has no room above
+    private func positionChrome() {
+        let frame = window.frame
+        let top = (window.screen ?? NSScreen.main)?.visibleFrame.maxY ?? (frame.maxY + Self.chromeHeight)
+        let y = min(frame.maxY, top - Self.chromeHeight)
+        chrome.setFrame(NSRect(x: frame.minX, y: y, width: frame.width, height: Self.chromeHeight), display: true)
+    }
+
+    private func setChrome(visible: Bool) {
+        positionChrome()
+        chrome.ignoresMouseEvents = !visible
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.2
-            for type in buttons {
-                window.standardWindowButton(type)?.animator().alphaValue = visible ? 1 : 0
-            }
+            chrome.animator().alphaValue = visible ? 1 : 0
         }
     }
 
-    /// Shows the window buttons and toolbar, and hides them again after `seconds` unless the pointer stays up there
+    /// Shows the strip, and lets it go again after `seconds` unless the pointer stays near the top
     private func revealChrome(for seconds: TimeInterval) {
-        hideWork?.cancel()
-        session.chromeVisible = true
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated { self?.session.chromeVisible = false }
-        }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+        lastNear = Date().addingTimeInterval(seconds - 1)
+        if !session.chromeVisible { session.chromeVisible = true }
     }
 
     private func startWatchingPointer() {
-        guard mouseMonitor == nil else { return }
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self, event.window === self.window, let content = self.window.contentView else { return }
-                let fromTop = content.bounds.height - event.locationInWindow.y
-                if fromTop < 64 {
-                    self.hideWork?.cancel()
-                    if !self.session.chromeVisible { self.session.chromeVisible = true }
-                } else if self.session.chromeVisible {
-                    self.revealChrome(for: 1.2)
-                }
-            }
-            return event
+        guard pointerTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkPointer() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        pointerTimer = timer
     }
 
     private func stopWatchingPointer() {
-        if let monitor = mouseMonitor { NSEvent.removeMonitor(monitor) }
-        mouseMonitor = nil
-        hideWork?.cancel()
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+    }
+
+    /// Brings the strip up while the pointer is near the top of the phone or on the strip, and lets it go a moment after
+    private func checkPointer() {
+        guard window.isVisible, !window.isMiniaturized else { return }
+        let mouse = NSEvent.mouseLocation
+        let frame = window.frame
+        var zone = NSRect(x: frame.minX, y: frame.maxY - Self.hoverZone, width: frame.width, height: Self.hoverZone)
+        if session.chromeVisible { zone = zone.union(chrome.frame.insetBy(dx: -4, dy: -4)) }
+        if zone.contains(mouse) {
+            lastNear = Date()
+            if !session.chromeVisible { session.chromeVisible = true }
+        } else if session.chromeVisible, Date().timeIntervalSince(lastNear) > 1 {
+            session.chromeVisible = false
+        }
+    }
+
+    /// Moves the window along with the pointer while the strip is dragged
+    private func dragWindow() {
+        let mouse = NSEvent.mouseLocation
+        if dragStart == nil { dragStart = (mouse, window.frame.origin) }
+        guard let start = dragStart else { return }
+        window.setFrameOrigin(NSPoint(x: start.origin.x + mouse.x - start.mouse.x, y: start.origin.y + mouse.y - start.mouse.y))
     }
 
     private func focusPhone() {
@@ -218,20 +295,25 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
     // MARK: NSWindowDelegate
 
     func windowDidResize(_ notification: Notification) {
+        positionChrome()
+        session.windowWidth = window.frame.width
         // The phone follows the window, a moment after the dragging stops
         resizeWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, let size = self.window.contentView?.bounds.size else { return }
-                self.session.resize(widthPoints: size.width, heightPoints: size.height)
-            }
+            MainActor.assumeIsolated { self?.reportSize() }
         }
         resizeWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
+    func windowDidMove(_ notification: Notification) {
+        positionChrome()
+    }
+
     func windowWillClose(_ notification: Notification) {
         stopWatchingPointer()
+        window.removeChildWindow(chrome)
+        chrome.orderOut(nil)
         onClose?()
     }
 

@@ -62,6 +62,8 @@ final class MirrorSession: ObservableObject {
     /// Whether the phone's own screen is turned off (screen windows)
     @Published private(set) var phoneScreenOff = false
     @Published var chromeVisible = true
+    /// How wide the window is, in points: wide enough, and the phone lays its apps out as on a tablet
+    @Published var windowWidth: CGFloat = 390
     /// How large the apps appear: below 1 they are smaller and more fits, above 1 they are larger
     @Published private(set) var zoom: Double = {
         let saved = UserDefaults.standard.double(forKey: MirrorSettings.zoomKey)
@@ -75,8 +77,6 @@ final class MirrorSession: ObservableObject {
     let device: Device
     let id: Int
     let mode: Mode
-    /// An app to start as soon as the phone is ready (when opened from the Phone Apps menu)
-    var pendingApp: String?
     var onSwitchToScreen: (() -> Void)?
     private var screenOffSent = false
     /// The phone's sound, shared by all of this phone's windows (nil when it is turned off in Settings)
@@ -175,10 +175,6 @@ final class MirrorSession: ObservableObject {
             if mode == .screen, MirrorSettings.screenOff, !screenOffSent {
                 screenOffSent = true
                 setPhoneScreen(on: false)
-            }
-            if let package = pendingApp, let app = apps.first(where: { $0.id == package }) {
-                pendingApp = nil
-                startApp(app)
             }
         case "error":
             failureLog = body["log"] as? String

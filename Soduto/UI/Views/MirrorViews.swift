@@ -36,15 +36,72 @@ struct MirrorRootView: View {
                         .padding(.bottom, 14)
                 }
 
-                VStack {
-                    MirrorToolbar(session: session, windowWidth: proxy.size.width)
-                        .padding(.top, 8)
-                    Spacer()
-                }
             }
             .animation(.easeInOut(duration: 0.18), value: session.launcherVisible)
         }
         .ignoresSafeArea()
+    }
+}
+
+
+// MARK: - The strip above the phone
+
+/// What appears above the phone when the pointer goes near its top: the window buttons on the left, the toolbar in
+/// the middle, and the whole strip drags the window
+struct MirrorChromeBar: View {
+
+    @ObservedObject var session: MirrorSession
+    let onClose: () -> Void
+    let onMinimize: () -> Void
+    let onZoom: () -> Void
+    let onDrag: () -> Void
+    let onDragEnd: () -> Void
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.regularMaterial)
+            HStack {
+                MirrorTrafficLights(onClose: onClose, onMinimize: onMinimize, onZoom: onZoom)
+                    .padding(.leading, 12)
+                Spacer()
+            }
+            MirrorToolbar(session: session)
+        }
+        .environment(\.colorScheme, .dark)
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 12,
+                                          style: .continuous))
+        .gesture(DragGesture(minimumDistance: 2).onChanged { _ in onDrag() }.onEnded { _ in onDragEnd() })
+    }
+}
+
+/// The close, minimise and zoom buttons, drawn the way the system's are (they show their symbol on hover)
+private struct MirrorTrafficLights: View {
+
+    let onClose: () -> Void
+    let onMinimize: () -> Void
+    let onZoom: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            light(.red, symbol: "xmark", action: onClose)
+            light(.yellow, symbol: "minus", action: onMinimize)
+            light(.green, symbol: "plus", action: onZoom)
+        }
+        .onHover { hovering = $0 }
+    }
+
+    private func light(_ color: Color, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                Circle().fill(color)
+                if hovering {
+                    Image(systemName: symbol).font(.system(size: 7, weight: .black)).foregroundStyle(.black.opacity(0.55))
+                }
+            }
+            .frame(width: 12, height: 12)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -89,10 +146,9 @@ private struct MirrorNoticeBanner: View {
 private struct MirrorToolbar: View {
 
     @ObservedObject var session: MirrorSession
-    let windowWidth: CGFloat
 
     /// Wide enough that Android lays the apps out as on a tablet
-    private var isTablet: Bool { windowWidth >= 600 }
+    private var isTablet: Bool { session.windowWidth >= 600 }
 
     var body: some View {
         HStack(spacing: 2) {
@@ -140,9 +196,8 @@ private struct MirrorToolbar: View {
         .padding(.vertical, 3)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
-        .opacity(session.chromeVisible && session.phase == .running ? 1 : 0)
-        .allowsHitTesting(session.chromeVisible && session.phase == .running)
-        .animation(.easeInOut(duration: 0.2), value: session.chromeVisible)
+        .opacity(session.phase == .running ? 1 : 0)
+        .allowsHitTesting(session.phase == .running)
     }
 
     private func toolbarButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
