@@ -137,6 +137,8 @@ final class MirrorSession: ObservableObject {
     @Published var windowWidth: CGFloat = 390
     /// How large the apps appear: below 1 they are smaller and more fits, above 1 they are larger
     @Published private(set) var zoom: Double
+    /// The phone refuses taps and typing from the computer (some makers need a setting), so the window can only show
+    @Published private(set) var inputBlocked = false
     /// The app last started here, for the window's title
     @Published private(set) var currentAppLabel: String?
     /// The phone's sound, as Soduto plays it
@@ -155,6 +157,8 @@ final class MirrorSession: ObservableObject {
     private var appStarted = false
     var onPreset: ((MirrorSizePreset) -> Void)?
     var onRotate: (() -> Void)?
+    /// Makes the window larger or smaller (a factor), or its natural size (nil)
+    var onScaleWindow: ((Double?) -> Void)?
     /// Whether this is the window the user is working in (only that one pushes the Mac's clipboard)
     var isFrontmost: (() -> Bool)?
     private var lastPoints: (width: Double, height: Double) = (0, 0)
@@ -206,9 +210,11 @@ final class MirrorSession: ObservableObject {
     func start(width: Int, height: Int) {
         phase = .starting
         lastResize = (width, height)
+        // The picture's quality follows the window: what fits the pixels at this frame rate, between 6 and 20 Mbit/s
+        let fps = settings.gentle ? 30 : 60
+        let bitrate = settings.gentle ? 4_000_000 : min(20_000_000, max(6_000_000, Int(Double(width * height) * Double(fps) * 0.07)))
         transport.start(MirrorStartRequest(screen: mode == .screen, width: width, height: height, dpi: MirrorSession.dpi,
-                                           maxFps: settings.frameRate, bitrate: settings.bitrateMbps * 1_000_000,
-                                           keepAwake: settings.keepAwake))
+                                           maxFps: fps, bitrate: bitrate, keepAwake: true))
     }
 
     func stop() {
@@ -235,12 +241,15 @@ final class MirrorSession: ObservableObject {
     // MARK: Messages in
 
     func apply(status: MirrorStatusMessage) {
-        if let code = status.notice { notice = code }
+        if let code = status.notice {
+            notice = code
+            if code == "input_blocked" { inputBlocked = true }
+        }
         switch status.state {
         case "running":
             phase = .running
             beginClipboardSync()
-            if mode == .screen, settings.screenOff, !screenOffSent {
+            if mode == .screen, !screenOffSent {
                 screenOffSent = true
                 setPhoneScreen(on: false)
             }
@@ -350,9 +359,10 @@ final class MirrorSession: ObservableObject {
 
     private static let zoomSteps: [Double] = [0.75, 0.9, 1, 1.15, 1.3, 1.5]
 
-    func zoomIn() { stepZoom(+1) }
-    func zoomOut() { stepZoom(-1) }
-    func resetZoom() { setZoom(1) }
+    /// Apps are laid out larger or smaller; the phone's own screen has only its window made larger or smaller
+    func zoomIn() { if mode == .apps { stepZoom(+1) } else { onScaleWindow?(1.15) } }
+    func zoomOut() { if mode == .apps { stepZoom(-1) } else { onScaleWindow?(1 / 1.15) } }
+    func resetZoom() { if mode == .apps { setZoom(1) } else { onScaleWindow?(nil) } }
 
     private func stepZoom(_ direction: Int) {
         let steps = Self.zoomSteps

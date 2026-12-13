@@ -16,30 +16,26 @@ import Network
 
 // MARK: - Settings
 
-/// What the Mirroring tab in Settings sets: read when a window opens, so changes apply to new windows
+/// The one thing about a mirroring window that is remembered: how large the apps appear
 enum MirrorSettings {
-    static let frameRateKey = "MirrorFrameRate"
-    static let bitrateKey = "MirrorBitrateMbps"
-    static let audioKey = "MirrorAudio"
-    static let keepAwakeKey = "MirrorKeepAwake"
     static let zoomKey = "MirrorZoom"
-    static let screenOffKey = "MirrorScreenOff"
 
-    static var frameRate: Int {
-        let value = UserDefaults.standard.integer(forKey: frameRateKey)
-        return value == 0 ? 60 : value
-    }
-    static var bitrateMbps: Int {
-        let value = UserDefaults.standard.integer(forKey: bitrateKey)
-        return value == 0 ? 10 : value
-    }
-    static var audioEnabled: Bool { UserDefaults.standard.object(forKey: audioKey) as? Bool ?? true }
-    static var keepAwake: Bool { UserDefaults.standard.object(forKey: keepAwakeKey) as? Bool ?? true }
-    static var screenOff: Bool { UserDefaults.standard.object(forKey: screenOffKey) as? Bool ?? false }
     static var zoom: Double {
         let saved = UserDefaults.standard.double(forKey: zoomKey)
         return saved >= 0.5 && saved <= 2 ? saved : 1
     }
+}
+
+
+// MARK: - What a phone can do
+
+/// What the phone said it can do (in its answer with the apps), so only what will work is offered. A phone that
+/// hasn't said anything yet is assumed to manage everything.
+struct MirrorCapabilities {
+    /// Apps in windows of their own (virtual displays, Android 10)
+    var appWindows = true
+    /// The phone's sound on the Mac (Android 11)
+    var audio = true
 }
 
 
@@ -74,10 +70,8 @@ struct MirrorHello: Codable {
     var screen: Bool
     var deviceName: String
     var app: MirrorApp?
-    var frameRate: Int
-    var bitrateMbps: Int
-    var keepAwake: Bool
-    var screenOff: Bool
+    /// The phone's video encoder had trouble before: a gentler picture (30 fps, less data)
+    var gentle: Bool
     var zoom: Double
     var audio: MirrorAudioState
 }

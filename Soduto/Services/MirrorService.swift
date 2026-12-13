@@ -72,6 +72,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
     private var audioDownloads: [Int64: Device.Id] = [:]
     private var audioSources: [Device.Id: MirrorAudioSource] = [:]
     private var audioUsers: [Device.Id: Int] = [:]
+    private var gentleDevices = Set<Device.Id>()
 
     private func key(_ body: DataPacket.Body, _ device: Device) -> Key {
         Key(device: device.id, session: (body["session"] as? NSNumber)?.intValue ?? 0)
@@ -109,7 +110,16 @@ public class MirrorService: Service, DownloadTaskDelegate {
                 MainActor.assumeIsolated { self.hosts[self.key(dataPacket.body, device)]?.receiveDeviceData(data) }
             }
         case DataPacket.mirrorAppsPacketType:
-            guard let task = dataPacket.downloadTask else { return true }
+            // What the phone can do comes with its apps; a phone without app windows sends no list
+            let flag = { (name: String) in (dataPacket.body[name] as? NSNumber)?.boolValue }
+            setCapabilities(MirrorCapabilities(appWindows: flag("appWindows") ?? true, audio: flag("audio") ?? true), for: device.id)
+            guard let task = dataPacket.downloadTask else {
+                MainActor.assumeIsolated {
+                    self.appsCache[device.id] = []
+                    self.setAppList([], for: device.id)
+                }
+                return true
+            }
             let collector = Collector()
             MainActor.assumeIsolated {
                 self.appDownloads[task.id] = (task, collector, device.id)
@@ -138,10 +148,16 @@ public class MirrorService: Service, DownloadTaskDelegate {
 
         // The phone's apps: choosing one opens a window with just that app. While the list is still coming from the
         // phone the submenu says so, and asks for it again.
+        let caps = capabilities(for: device.id)
         var children = appList(for: device.id).map { app in
             ServiceAction(id: ActionId.openApp.rawValue, title: app.label, description: "Open \(app.label) in a window of its own",
                           service: self, device: device, userInfo: ["package": app.package])
         }
+        let mirrorPhone = ServiceAction(id: ActionId.mirror.rawValue, title: "Mirror Phone",
+                                        description: "Show what is on the phone\u{2019}s screen, and control it from this Mac",
+                                        service: self, device: device, imageName: "iphone.gen3")
+        // A phone older than Android 10 has no windows for apps: its screen is all there is
+        guard caps.appWindows else { return [mirrorPhone] }
         if children.isEmpty {
             children = [ServiceAction(id: ActionId.apps.rawValue, title: "Loading the phone\u{2019}s apps\u{2026}",
                                       description: "The list is on its way from the phone", service: self, device: device, isEnabled: false)]
@@ -150,9 +166,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
             }
         }
         return [
-            ServiceAction(id: ActionId.mirror.rawValue, title: "Mirror Phone",
-                          description: "Show what is on the phone\u{2019}s screen, and control it from this Mac",
-                          service: self, device: device, imageName: "iphone.gen3"),
+            mirrorPhone,
             ServiceAction(id: ActionId.apps.rawValue, title: "Apps", description: "Open one of the phone\u{2019}s apps in a window of its own",
                           service: self, device: device, children: children, imageName: "square.grid.2x2"),
         ]
@@ -179,6 +193,18 @@ public class MirrorService: Service, DownloadTaskDelegate {
     // main-thread state
     private let appListLock = NSLock()
     private var appLists: [Device.Id: [(package: String, label: String)]] = [:]
+
+    private var capabilityStore: [Device.Id: MirrorCapabilities] = [:]
+
+    private func capabilities(for deviceId: Device.Id) -> MirrorCapabilities {
+        appListLock.lock(); defer { appListLock.unlock() }
+        return capabilityStore[deviceId] ?? MirrorCapabilities()
+    }
+
+    private func setCapabilities(_ value: MirrorCapabilities?, for deviceId: Device.Id) {
+        appListLock.lock(); defer { appListLock.unlock() }
+        capabilityStore[deviceId] = value
+    }
 
     private func appList(for deviceId: Device.Id) -> [(package: String, label: String)] {
         appListLock.lock(); defer { appListLock.unlock() }
@@ -208,7 +234,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
         let key = Key(device: device.id, session: number)
         // The phone has one audio output: one audio-only session carries it for as long as any window is open
         var audio: MirrorAudioSource?
-        if MirrorSettings.audioEnabled {
+        if capabilities(for: device.id).audio {
             audio = audioSources[device.id] ?? MirrorAudioSource(device: device, service: self)
             audioSources[device.id] = audio
             if audioUsers[device.id, default: 0] == 0 { audio?.start() }
@@ -240,6 +266,10 @@ public class MirrorService: Service, DownloadTaskDelegate {
         }
     }
 
+    func isGentle(_ device: Device) -> Bool { gentleDevices.contains(device.id) }
+
+    func markGentle(_ device: Device) { gentleDevices.insert(device.id) }
+
     /// The helper app for a window wouldn't start
     @MainActor
     func helperFailed(_ host: MirrorHost) {
@@ -258,6 +288,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
         audioUsers.removeValue(forKey: deviceId)
         appsCache.removeValue(forKey: deviceId)
         setAppList(nil, for: deviceId)
+        setCapabilities(nil, for: deviceId)
         appsRequestedAt.removeValue(forKey: deviceId)
     }
 

@@ -84,7 +84,7 @@ private final class PipelineSlot: @unchecked Sendable {
 // MARK: - Delegate
 
 @MainActor
-final class MirrorHelperDelegate: NSObject, NSApplicationDelegate, MirrorSessionTransport {
+final class MirrorHelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, MirrorSessionTransport {
 
     private let launch: MirrorLaunch
     private var channel: MirrorChannel?
@@ -178,6 +178,7 @@ final class MirrorHelperDelegate: NSObject, NSApplicationDelegate, MirrorSession
         let controller = MirrorWindowController(session: session, offset: launch.offset)
         controller.onClose = { [weak self] in self?.windowClosed() }
         self.controller = controller
+        installViewMenu(screen: hello.screen)
         controller.show()
         let size = controller.contentPixelSize
         session.start(width: size.width, height: size.height)
@@ -201,6 +202,68 @@ final class MirrorHelperDelegate: NSObject, NSApplicationDelegate, MirrorSession
     func control(_ data: Data) { channel?.send(.control, data) }
     func toggleMute() { channel?.send(.toggleMute) }
     func saveZoom(_ zoom: Double) { channel?.send(.saveZoom, Data(String(zoom).utf8)) }
+
+    // MARK: Menu actions
+
+    private enum Tag: Int { case phoneScreen = 1 }
+
+    @objc private func goBack(_ sender: Any?) { session?.goBack() }
+    @objc private func goHome(_ sender: Any?) { session?.pressHome() }
+    @objc private func showRecents(_ sender: Any?) { session?.showRecents() }
+    @objc private func showNotifications(_ sender: Any?) { session?.showNotifications() }
+    @objc private func togglePhoneScreen(_ sender: Any?) {
+        guard let session else { return }
+        session.setPhoneScreen(on: session.phoneScreenOff)
+    }
+    @objc private func actualSize(_ sender: Any?) { session?.resetZoom() }
+    @objc private func zoomIn(_ sender: Any?) { session?.zoomIn() }
+    @objc private func zoomOut(_ sender: Any?) { session?.zoomOut() }
+    @objc private func phoneShape(_ sender: Any?) { session?.onPreset?(.phone) }
+    @objc private func tabletShape(_ sender: Any?) { session?.onPreset?(.tablet) }
+    @objc private func rotate(_ sender: Any?) { session?.onRotate?() }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.tag == Tag.phoneScreen.rawValue {
+            menuItem.title = (session?.phoneScreenOff ?? false) ? "Turn the Phone\u{2019}s Screen On" : "Turn the Phone\u{2019}s Screen Off"
+        }
+        // A phone that refuses input can only be looked at
+        if menuItem.action == #selector(goBack(_:)) || menuItem.action == #selector(goHome(_:)) || menuItem.action == #selector(showRecents(_:))
+            || menuItem.action == #selector(showNotifications(_:)) || menuItem.action == #selector(togglePhoneScreen(_:)) {
+            return !(session?.inputBlocked ?? false)
+        }
+        return true
+    }
+
+    /// What the window's toolbar doesn't carry is here, as in iPhone Mirroring: the phone's screen has its keys and
+    /// notifications, an app's window its shape and rotation, and both their size
+    private func installViewMenu(screen: Bool) {
+        let menu = NSMenu(title: "View")
+        func item(_ title: String, _ action: Selector, _ key: String = "", tag: Int = 0) {
+            let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            entry.target = self
+            entry.tag = tag
+        }
+        item("Back", #selector(goBack(_:)), "[")
+        if screen {
+            item("Home Screen", #selector(goHome(_:)), "1")
+            item("Recent Apps", #selector(showRecents(_:)), "2")
+            item("Notifications", #selector(showNotifications(_:)))
+            item("Turn the Phone\u{2019}s Screen Off", #selector(togglePhoneScreen(_:)), tag: Tag.phoneScreen.rawValue)
+        }
+        menu.addItem(.separator())
+        item("Actual Size", #selector(actualSize(_:)), "0")
+        item("Zoom In", #selector(zoomIn(_:)), "+")
+        item("Zoom Out", #selector(zoomOut(_:)), "-")
+        if !screen {
+            menu.addItem(.separator())
+            item("Phone Shape", #selector(phoneShape(_:)))
+            item("Tablet Shape", #selector(tabletShape(_:)))
+            item("Rotate", #selector(rotate(_:)), "r")
+        }
+        let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
+        viewItem.submenu = menu
+        NSApp.mainMenu?.insertItem(viewItem, at: 1)
+    }
 
     // MARK: Menu
 

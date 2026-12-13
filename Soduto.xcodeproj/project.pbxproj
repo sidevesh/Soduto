@@ -213,7 +213,6 @@
 		31C0B1032FB9000100E4A33F /* MirrorWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0B1012FB9000100E4A33F /* MirrorWire.swift */; };
 		31C0B1052FB9000100E4A33F /* MirrorHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0B1042FB9000100E4A33F /* MirrorHost.swift */; };
 		31C0B1072FB9000100E4A33F /* MirrorAudioSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0B1062FB9000100E4A33F /* MirrorAudioSource.swift */; };
-		31C0B1092FB9000100E4A33F /* MirroringSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0B1082FB9000100E4A33F /* MirroringSettingsView.swift */; };
 		31C0B10B2FB9000100E4A33F /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0B10A2FB9000100E4A33F /* main.swift */; };
 		31C0B10D2FB9000100E4A33F /* MirrorHelperDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C0B10C2FB9000100E4A33F /* MirrorHelperDelegate.swift */; };
 		31C0B10F2FB9000100E4A33F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 31C0B10E2FB9000100E4A33F /* Assets.xcassets */; };
@@ -502,7 +501,6 @@
 		31C0B1012FB9000100E4A33F /* MirrorWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorWire.swift; sourceTree = "<group>"; };
 		31C0B1042FB9000100E4A33F /* MirrorHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorHost.swift; sourceTree = "<group>"; };
 		31C0B1062FB9000100E4A33F /* MirrorAudioSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorAudioSource.swift; sourceTree = "<group>"; };
-		31C0B1082FB9000100E4A33F /* MirroringSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirroringSettingsView.swift; sourceTree = "<group>"; };
 		31C0B10A2FB9000100E4A33F /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		31C0B10C2FB9000100E4A33F /* MirrorHelperDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorHelperDelegate.swift; sourceTree = "<group>"; };
 		31C0B10E2FB9000100E4A33F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -715,7 +713,6 @@
 				4063A2191C9C3EA28241EBCB /* ControlOverlay.swift */,
 				3F7A143D4E3FDFB53BD0264A /* CallViews.swift */,
 				31C0A1242FB9000100E4A33F /* MirrorViews.swift */,
-				31C0B1082FB9000100E4A33F /* MirroringSettingsView.swift */,
 				31C0A12C2FB9000100E4A33F /* MirrorInputView.swift */,
 				84651A731E59F9C900D17601 /* MenuView.swift */,
 				31F8A6032F4A53DC00CA5A61 /* PairingView.swift */,
@@ -1264,7 +1261,6 @@
 				31C0B1022FB9000100E4A33F /* MirrorWire.swift in Sources */,
 				31C0B1052FB9000100E4A33F /* MirrorHost.swift in Sources */,
 				31C0B1072FB9000100E4A33F /* MirrorAudioSource.swift in Sources */,
-				31C0B1092FB9000100E4A33F /* MirroringSettingsView.swift in Sources */,
 				31C0A1292FB9000100E4A33F /* MirrorMedia.swift in Sources */,
 				311BC2912F28697500E4A33F /* UNMutableNotificationContent+Urgency.swift in Sources */,
 				3116838A2FB9867700B1AEF8 /* ConversationDetailView.swift in Sources */,

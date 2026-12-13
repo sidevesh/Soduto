@@ -130,6 +130,7 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
         }
         session.onPreset = { [weak self] preset in self?.apply(preset) }
         session.onRotate = { [weak self] in self?.rotate() }
+        session.onScaleWindow = { [weak self] factor in self?.scale(by: factor) }
         session.isFrontmost = { [weak self] in self?.window.isKeyWindow ?? false }
         session.$currentAppLabel
             .receive(on: DispatchQueue.main)
@@ -194,6 +195,16 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
 
     private func apply(_ preset: MirrorSizePreset) {
         setContentSize(preset.size)
+    }
+
+    /// Makes the window larger or smaller (the phone's screen keeps its shape), or gives it its natural height
+    private func scale(by factor: Double?) {
+        let size = window.frame.size
+        if let factor {
+            setContentSize(NSSize(width: size.width * factor, height: size.height * factor))
+        } else if let aspect = videoAspect {
+            setContentSize(NSSize(width: 844 * aspect, height: 844))
+        }
     }
 
     private func rotate() {

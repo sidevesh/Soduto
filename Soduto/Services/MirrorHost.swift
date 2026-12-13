@@ -297,51 +297,6 @@ enum MirrorNamedCopies {
 }
 
 
-// MARK: - Self-test
-
-/// Starts the helper once the way windows are started, to see whether macOS lets it open: the shared one, and a
-/// copy with another name
-@MainActor
-enum MirrorSelfTest {
-
-    struct Result {
-        var shared: Bool
-        var named: Bool
-    }
-
-    static func run(_ completion: @escaping @MainActor (Result) -> Void) {
-        MirrorHostServer.shared.whenListening { port in
-            guard let port else { completion(Result(shared: false, named: false)); return }
-            probe(MirrorHelper.baseURL, label: nil, port: port, timeout: 12) { shared in
-                let app = MirrorApp(id: "soduto.selftest", label: "Soduto Test", icon: nil)
-                guard shared, let copy = MirrorNamedCopies.copy(for: app) else {
-                    completion(Result(shared: shared, named: false))
-                    return
-                }
-                probe(copy, label: app.label, port: port, timeout: 8) { named in
-                    completion(Result(shared: shared, named: named))
-                }
-            }
-        }
-    }
-
-    private static func probe(_ url: URL, label: String?, port: UInt16, timeout: TimeInterval, done: @escaping @MainActor (Bool) -> Void) {
-        var attempt: MirrorLaunchAttempt?
-        attempt = MirrorLaunchAttempt(url: url, label: label, offset: 0, timeout: timeout,
-                                      onConnected: { channel in
-            channel.send(.close)
-            channel.close()
-            attempt = nil
-            done(true)
-        }, onFailed: {
-            attempt = nil
-            done(false)
-        })
-        attempt?.start(port: port)
-    }
-}
-
-
 // MARK: - Host
 
 /// One window, as seen from Soduto: the helper process that shows it, and the session on the phone it stands for.
@@ -429,8 +384,7 @@ final class MirrorHost {
         }
         let state = MirrorAudioState(available: audio?.hasAudio ?? false, muted: audio?.isMuted ?? false, enabled: audio != nil)
         channel.send(.hello, json: MirrorHello(screen: screen, deviceName: device.name, app: app,
-                                               frameRate: MirrorSettings.frameRate, bitrateMbps: MirrorSettings.bitrateMbps,
-                                               keepAwake: MirrorSettings.keepAwake, screenOff: MirrorSettings.screenOff,
+                                               gentle: service?.isGentle(device) ?? false,
                                                zoom: MirrorSettings.zoom, audio: state))
         if let audio {
             // The publishers say what the values are about to be: they are passed on as they are
@@ -508,6 +462,8 @@ final class MirrorHost {
     func apply(status body: DataPacket.Body) {
         let status = MirrorStatusMessage(state: body["state"] as? String, error: body["error"] as? String,
                                          log: body["log"] as? String, notice: body["notice"] as? String)
+        // A phone whose encoder struggled gets a gentler picture from now on
+        if status.notice == "encoder_failed" { service?.markGentle(device) }
         channel?.send(.status, json: status)
     }
 

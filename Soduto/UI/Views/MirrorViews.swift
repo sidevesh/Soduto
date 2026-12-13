@@ -108,7 +108,7 @@ private struct MirrorNoticeBanner: View {
 
     private static let texts: [String: String] = [
         "input_blocked": "The phone is blocking taps and typing from the computer. On the phone, turn on Developer options \u{203A} USB debugging (Security settings), then restart it. Xiaomi, Redmi, POCO and some other makers need this.",
-        "encoder_failed": "The phone\u{2019}s video encoder had trouble. If the picture freezes, choose Standard smoothness and sharpness in Soduto Settings \u{203A} Mirroring.",
+        "encoder_failed": "The phone\u{2019}s video encoder had trouble. If the picture freezes, close this window and open it again: Soduto then uses a gentler picture for this phone.",
     ]
 
     var body: some View {
@@ -134,60 +134,33 @@ private struct MirrorNoticeBanner: View {
 
 // MARK: - Toolbar
 
-/// The little capsule at the top: back, home, a switch between the phone and tablet shape, the phone's sound
-/// and a menu with the rest. It is only there while the pointer is up there.
+/// The little capsule at the top: back, home and recent apps (for the phone's screen), and the phone's sound. It
+/// is only there while the pointer is up there; the rest (shape, rotation, zoom, notifications) is in the menus.
 private struct MirrorToolbar: View {
 
     @ObservedObject var session: MirrorSession
 
-    /// Wide enough that Android lays the apps out as on a tablet
-    private var isTablet: Bool { session.windowWidth >= 600 }
-
     var body: some View {
         HStack(spacing: 2) {
-            toolbarButton("chevron.backward", help: "Back (⌘[)") { session.goBack() }
-            if session.mode == .screen {
-                toolbarButton("circle", help: "Home (⌘1)") { session.goHome() }
-                toolbarButton("square.on.square", help: "Recent apps") { session.showRecents() }
-            } else {
-                toolbarButton(isTablet ? "iphone.gen3" : "ipad.landscape",
-                              help: isTablet ? "Phone shape" : "Tablet shape") {
-                    session.onPreset?(isTablet ? .phone : .tablet)
+            // A phone that refuses input has no use for them
+            if !session.inputBlocked {
+                toolbarButton("chevron.backward", help: "Back (\u{2318}[)") { session.goBack() }
+                if session.mode == .screen {
+                    toolbarButton("circle", help: "Home Screen (\u{2318}1)") { session.goHome() }
+                    toolbarButton("square.on.square", help: "Recent Apps (\u{2318}2)") { session.showRecents() }
                 }
             }
             MirrorSoundButton(session: session)
-            Menu {
-                if session.mode == .screen {
-                    Button("Show Notifications") { session.showNotifications() }
-                    Button(session.phoneScreenOff ? "Turn the Phone\u{2019}s Screen On" : "Turn the Phone\u{2019}s Screen Off") {
-                        session.setPhoneScreen(on: session.phoneScreenOff)
-                    }
-                } else {
-                    Button("Rotate") { session.onRotate?() }
-                    Divider()
-                    Button("Zoom In") { session.zoomIn() }
-                    Button("Actual Size") { session.resetZoom() }
-                    Button("Zoom Out") { session.zoomOut() }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 30, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .foregroundStyle(.white.opacity(0.9))
-            .help("More")
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
-        .opacity(session.phase == .running ? 1 : 0)
-        .allowsHitTesting(session.phase == .running)
+        .opacity(session.phase == .running && hasButtons ? 1 : 0)
+        .allowsHitTesting(session.phase == .running && hasButtons)
     }
+
+    private var hasButtons: Bool { !session.inputBlocked || (session.audio.enabled && session.audio.available) }
 
     private func toolbarButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
