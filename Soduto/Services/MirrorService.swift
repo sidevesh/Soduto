@@ -62,10 +62,9 @@ public class MirrorService: Service, DownloadTaskDelegate {
 
     // MARK: State (main thread)
 
-    private var sessions: [Key: MirrorSession] = [:]
-    private var windows: [Key: MirrorWindowController] = [:]
+    private var hosts: [Key: MirrorHost] = [:]
     private var nextSessionNumber: [Device.Id: Int] = [:]
-    private var appsCache: [Device.Id: [MirrorSession.App]] = [:]
+    private var appsCache: [Device.Id: [MirrorApp]] = [:]
     private var appsRequestedAt: [Device.Id: Date] = [:]
     // The task is held here: a download that nothing refers to is cancelled as soon as the packet is handled
     private var appDownloads: [Int64: (task: DownloadTask, collector: Collector, deviceId: Device.Id)] = [:]
@@ -86,16 +85,16 @@ public class MirrorService: Service, DownloadTaskDelegate {
             MainActor.assumeIsolated {
                 let key = self.key(dataPacket.body, device)
                 if key.session == 0 { self.audioSources[device.id]?.apply(status: dataPacket.body) }
-                else { self.sessions[key]?.apply(status: dataPacket.body) }
+                else { self.hosts[key]?.apply(status: dataPacket.body) }
             }
         case DataPacket.mirrorVideoPacketType:
             guard let task = dataPacket.downloadTask else { return true }
             MainActor.assumeIsolated {
                 let key = self.key(dataPacket.body, device)
-                guard let session = self.sessions[key] else { task.cancel(); return }
+                guard let host = self.hosts[key] else { task.cancel(); return }
                 self.videoDownloads[task.id] = key
                 task.delegate = self
-                session.attachVideo(task)
+                host.attachVideo(task)
             }
         case DataPacket.mirrorAudioPacketType:
             guard let task = dataPacket.downloadTask else { return true }
@@ -107,7 +106,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
             }
         case DataPacket.mirrorDevicePacketType:
             if let encoded = dataPacket.body["data"] as? String, let data = Data(base64Encoded: encoded) {
-                MainActor.assumeIsolated { self.sessions[self.key(dataPacket.body, device)]?.receiveDeviceData(data) }
+                MainActor.assumeIsolated { self.hosts[self.key(dataPacket.body, device)]?.receiveDeviceData(data) }
             }
         case DataPacket.mirrorAppsPacketType:
             guard let task = dataPacket.downloadTask else { return true }
@@ -163,11 +162,11 @@ public class MirrorService: Service, DownloadTaskDelegate {
         guard let action = ActionId(rawValue: id) else { return }
         MainActor.assumeIsolated {
             switch action {
-            case .mirror: self.open(device: device, mode: .screen)
+            case .mirror: self.open(device: device, app: nil)
             case .openApp:
                 if let package = userInfo?["package"] as? String,
                    let app = self.appsCache[device.id]?.first(where: { $0.id == package }) {
-                    self.open(device: device, mode: .apps, app: app)
+                    self.open(device: device, app: app)
                 }
             case .apps: break
             }
@@ -186,21 +185,22 @@ public class MirrorService: Service, DownloadTaskDelegate {
         return appLists[deviceId] ?? []
     }
 
-    private func setAppList(_ apps: [MirrorSession.App]?, for deviceId: Device.Id) {
+    private func setAppList(_ apps: [MirrorApp]?, for deviceId: Device.Id) {
         appListLock.lock(); defer { appListLock.unlock() }
         appLists[deviceId] = apps?.map { (package: $0.id, label: $0.label) }
     }
 
     // MARK: Windows and sessions
 
-    /// Opens a mirroring window for a device: the first one, or another one when `newWindow` is set. Without it,
-    /// an open window is brought forward instead. Every window is a session of its own on the phone.
+    /// Opens a mirroring window for a device, of one of its apps or (without an app) of its own screen. An open
+    /// window of the same is brought forward instead. Every window is a session of its own on the phone, and
+    /// a Soduto Mirror process of its own on the Mac.
     @MainActor
-    func open(device: Device, mode: MirrorSession.Mode, app: MirrorSession.App? = nil) {
-        let existing = windows.filter { $0.key.device == device.id }
+    func open(device: Device, app: MirrorApp?) {
+        let existing = hosts.filter { $0.key.device == device.id }
         // One window for the phone's screen, and one for each app: asking again brings it forward
-        if let same = existing.first(where: { sessions[$0.key]?.mode == mode && sessions[$0.key]?.app?.id == app?.id }) {
-            same.value.show()
+        if let same = existing.values.first(where: { $0.app?.id == app?.id }) {
+            same.activate()
             return
         }
         let number = (nextSessionNumber[device.id] ?? 0) + 1
@@ -214,33 +214,23 @@ public class MirrorService: Service, DownloadTaskDelegate {
             if audioUsers[device.id, default: 0] == 0 { audio?.start() }
             audioUsers[device.id, default: 0] += 1
         }
-        let session = MirrorSession(device: device, id: number, service: self, audio: audio, mode: mode)
-        session.app = app
-        session.onSwitchToScreen = { [weak self] in
+        let host = MirrorHost(key: key, device: device, screen: app == nil, app: app, audio: audio, offset: existing.count, service: self)
+        host.onEnded = { [weak self] in self?.close(key) }
+        host.onSwitchToScreen = { [weak self] in
             self?.close(key)
-            self?.open(device: device, mode: .screen)
+            self?.open(device: device, app: nil)
         }
-        sessions[key] = session
-        let window = MirrorWindowController(session: session, offset: existing.count)
-        windows[key] = window
-        window.onClose = { [weak self] in self?.close(key) }
-        window.show()
-        let size = window.contentPixelSize
-        session.start(width: size.width, height: size.height)
-        window.reportSize()
+        hosts[key] = host
+        host.launch()
         if appsCache[device.id] == nil { request(appsFor: device) }
     }
 
     @MainActor
     func close(_ key: Key) {
-        guard let session = sessions.removeValue(forKey: key) else { return }
-        session.stop()
-        if let window = windows.removeValue(forKey: key) {
-            window.onClose = nil
-            window.close()
-        }
+        guard let host = hosts.removeValue(forKey: key) else { return }
+        host.close()
         videoDownloads = videoDownloads.filter { $0.value != key }
-        if session.audio != nil, let users = audioUsers[key.device] {
+        if host.audio != nil, let users = audioUsers[key.device] {
             audioUsers[key.device] = users - 1
             if users <= 1 {
                 audioSources.removeValue(forKey: key.device)?.stop()
@@ -250,9 +240,19 @@ public class MirrorService: Service, DownloadTaskDelegate {
         }
     }
 
+    /// The helper app for a window wouldn't start
+    @MainActor
+    func helperFailed(_ host: MirrorHost) {
+        close(host.key)
+        let alert = NSAlert()
+        alert.messageText = "Soduto Mirror couldn\u{2019}t be started"
+        alert.informativeText = "The helper app that shows the phone\u{2019}s windows didn\u{2019}t open. It is part of Soduto: reinstalling Soduto from the download usually fixes this."
+        alert.runModal()
+    }
+
     @MainActor
     func closeAll(deviceId: Device.Id) {
-        for key in sessions.keys where key.device == deviceId { close(key) }
+        for key in hosts.keys where key.device == deviceId { close(key) }
         appDownloads = appDownloads.filter { $0.value.deviceId != deviceId }
         audioSources.removeValue(forKey: deviceId)?.stop()
         audioUsers.removeValue(forKey: deviceId)
@@ -280,41 +280,16 @@ public class MirrorService: Service, DownloadTaskDelegate {
     public func downloadTask(_ task: DownloadTask, finishedWithSuccess success: Bool) {
         MainActor.assumeIsolated {
             if let apps = self.appDownloads.removeValue(forKey: task.id), success {
-                let list = MirrorSession.parseApps(apps.collector.take())
+                let list = MirrorApp.parse(apps.collector.take())
                 self.appsCache[apps.deviceId] = list
                 self.setAppList(list, for: apps.deviceId)
             }
             if let key = self.videoDownloads.removeValue(forKey: task.id) {
-                self.sessions[key]?.videoEnded()
+                self.hosts[key]?.videoEnded()
             }
             self.audioDownloads.removeValue(forKey: task.id)
         }
     }
-}
-
-
-// MARK: - Settings
-
-/// What the Mirroring tab in Settings sets: read when a window opens, so changes apply to new windows
-enum MirrorSettings {
-    static let frameRateKey = "MirrorFrameRate"
-    static let bitrateKey = "MirrorBitrateMbps"
-    static let audioKey = "MirrorAudio"
-    static let keepAwakeKey = "MirrorKeepAwake"
-    static let zoomKey = "MirrorZoom"
-    static let screenOffKey = "MirrorScreenOff"
-
-    static var frameRate: Int {
-        let value = UserDefaults.standard.integer(forKey: frameRateKey)
-        return value == 0 ? 60 : value
-    }
-    static var bitrateMbps: Int {
-        let value = UserDefaults.standard.integer(forKey: bitrateKey)
-        return value == 0 ? 10 : value
-    }
-    static var audioEnabled: Bool { UserDefaults.standard.object(forKey: audioKey) as? Bool ?? true }
-    static var keepAwake: Bool { UserDefaults.standard.object(forKey: keepAwakeKey) as? Bool ?? true }
-    static var screenOff: Bool { UserDefaults.standard.object(forKey: screenOffKey) as? Bool ?? false }
 }
 
 

@@ -202,12 +202,17 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
     }
 
     func show() {
-        DockPresence.shared.enter(window)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         window.invalidateShadow()
         startWatchingPointer()
         revealChrome(for: 3)
+    }
+
+    func bringForward() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
 
     func close() {

@@ -6,9 +6,7 @@
 //
 
 import AppKit
-import AVFoundation
 import Combine
-import CoreMedia
 import Foundation
 import os
 
@@ -21,10 +19,93 @@ final class ByteCounter: @unchecked Sendable {
 }
 
 
+// MARK: - Transport
+
+/// How a window reaches the phone: through Soduto, which holds the connection (see MirrorWire)
+@MainActor
+protocol MirrorSessionTransport: AnyObject {
+    func start(_ request: MirrorStartRequest)
+    func stop()
+    func control(_ data: Data)
+    func toggleMute()
+    func saveZoom(_ zoom: Double)
+}
+
+
+// MARK: - Video
+
+/// Turns the bytes of the phone's video into pictures, on a queue of its own. If the Mac falls behind (asleep,
+/// busy), the bytes waiting to be read pile up. Frames can't be dropped one by one (each depends on the last),
+/// so everything is skipped until the next key frame, which is asked for.
+final class MirrorVideoPipeline: @unchecked Sendable {
+
+    private let queue = DispatchQueue(label: "soduto.mirror.video", qos: .userInteractive)
+    private let backlog = ByteCounter()
+    private let renderer: MirrorVideoRenderer
+    private var parser: ScrcpyVideoParser?
+    private var skipping = false
+
+    /// Called on the video queue: the picture has this size (in the phone's pixels)
+    var onSize: (@Sendable (Int, Int) -> Void)?
+    var onFirstPicture: (@Sendable () -> Void)?
+    var onFallingBehind: (@Sendable () -> Void)?
+
+    /// Video bytes waiting to be read before frames are skipped: about a second and a half at 16 Mbit/s
+    private static let maxBacklog = 3 * 1024 * 1024
+
+    init(renderer: MirrorVideoRenderer) {
+        self.renderer = renderer
+    }
+
+    /// A new stream begins
+    func restart() {
+        queue.async { [self] in
+            parser = makeParser()
+            skipping = false
+        }
+    }
+
+    /// Bytes of the stream, from any thread
+    func receive(_ data: Data) {
+        backlog.add(data.count)
+        queue.async { [self] in
+            parser?.feed(data)
+            backlog.add(-data.count)
+        }
+    }
+
+    private func makeParser() -> ScrcpyVideoParser {
+        let parser = ScrcpyVideoParser()
+        let renderer = self.renderer
+        parser.onCodec = { codec in
+            if codec != ScrcpyVideoParser.codecH264 { Logger.services.error("Mirror: unexpected video codec \(codec, privacy: .public)") }
+        }
+        parser.onSession = { [weak self] width, height in
+            renderer.reset()
+            self?.onSize?(width, height)
+        }
+        parser.onConfig = { renderer.configure(fromAnnexB: $0) }
+        parser.onFrame = { [weak self] frame in
+            guard let self else { return }
+            if self.backlog.value > Self.maxBacklog, !self.skipping {
+                self.skipping = true
+                self.onFallingBehind?()
+            }
+            if self.skipping {
+                guard frame.isKeyFrame, self.backlog.value <= Self.maxBacklog else { return }
+                self.skipping = false
+            }
+            if renderer.display(frame) { self.onFirstPicture?() }
+        }
+        return parser
+    }
+}
+
+
 // MARK: - Session
 
-/// What one open mirroring window shows and does: the state of the phone's side, the apps, the picture, and
-/// the clipboard sync while the window is in use.
+/// What one open mirroring window shows and does: the state of the phone's side, the picture, and the clipboard
+/// sync while the window is in use. It lives in the Soduto Mirror helper app; the phone is reached through Soduto.
 @MainActor
 final class MirrorSession: ObservableObject {
 
@@ -38,14 +119,6 @@ final class MirrorSession: ObservableObject {
         /// The phone said no: its error code
         case failed(String)
         case ended
-    }
-
-    struct App: Identifiable, Hashable {
-        let id: String // package name
-        let label: String
-        let icon: NSImage?
-        static func == (lhs: App, rhs: App) -> Bool { lhs.id == rhs.id }
-        func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
 
     // MARK: Published
@@ -63,36 +136,32 @@ final class MirrorSession: ObservableObject {
     /// How wide the window is, in points: wide enough, and the phone lays its apps out as on a tablet
     @Published var windowWidth: CGFloat = 390
     /// How large the apps appear: below 1 they are smaller and more fits, above 1 they are larger
-    @Published private(set) var zoom: Double = {
-        let saved = UserDefaults.standard.double(forKey: MirrorSettings.zoomKey)
-        return saved >= 0.5 && saved <= 2 ? saved : 1
-    }()
+    @Published private(set) var zoom: Double
     /// The app last started here, for the window's title
     @Published private(set) var currentAppLabel: String?
+    /// The phone's sound, as Soduto plays it
+    @Published private(set) var audio: MirrorAudioState
 
     // MARK: Properties
 
-    let device: Device
-    let id: Int
+    let deviceName: String
     let mode: Mode
+    /// The app this window is for (windows of apps); nil mirrors the phone's own screen
+    let app: MirrorApp?
+    private let settings: MirrorHello
+    private unowned let transport: MirrorSessionTransport
     var onSwitchToScreen: (() -> Void)?
     private var screenOffSent = false
     private var appStarted = false
-    /// The phone's sound, shared by all of this phone's windows (nil when it is turned off in Settings)
-    let audio: MirrorAudioSource?
-    /// The app this window is for (windows of apps); nil mirrors the phone's own screen
-    var app: App?
     var onPreset: ((MirrorSizePreset) -> Void)?
     var onRotate: (() -> Void)?
     /// Whether this is the window the user is working in (only that one pushes the Mac's clipboard)
     var isFrontmost: (() -> Bool)?
     private var lastPoints: (width: Double, height: Double) = (0, 0)
     let renderer = MirrorVideoRenderer()
+    let pipeline: MirrorVideoPipeline
     /// The view that takes the phone's keyboard input, so focus can go back to it
     weak var inputView: NSView?
-    private weak var service: MirrorService?
-    private var videoTask: DownloadTask?
-    private let videoQueue = DispatchQueue(label: "soduto.mirror.video", qos: .userInteractive)
     private let deviceMessages = ScrcpyDeviceMessageParser()
     private var clipboardTimer: Timer?
     private var lastPasteboardChange = NSPasteboard.general.changeCount
@@ -100,14 +169,30 @@ final class MirrorSession: ObservableObject {
     private var pendingControl = Data()
     private var flushScheduled = false
 
-    var deviceName: String { device.name }
-
-    init(device: Device, id: Int, service: MirrorService, audio: MirrorAudioSource?, mode: Mode = .apps) {
-        self.device = device
-        self.id = id
-        self.mode = mode
-        self.audio = audio
-        self.service = service
+    init(hello: MirrorHello, transport: MirrorSessionTransport) {
+        self.settings = hello
+        self.transport = transport
+        self.deviceName = hello.deviceName
+        self.mode = hello.screen ? .screen : .apps
+        self.app = hello.app
+        self.zoom = hello.zoom >= 0.5 && hello.zoom <= 2 ? hello.zoom : 1
+        self.audio = hello.audio
+        self.pipeline = MirrorVideoPipeline(renderer: renderer)
+        pipeline.onSize = { [weak self] width, height in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.videoSize = CGSize(width: width, height: height) }
+            }
+        }
+        pipeline.onFirstPicture = { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.hasPicture = true }
+            }
+        }
+        pipeline.onFallingBehind = { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.send(ScrcpyControl.resetVideo()) }
+            }
+        }
         deviceMessages.onMessage = { [weak self] message in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.receive(message) }
@@ -121,30 +206,14 @@ final class MirrorSession: ObservableObject {
     func start(width: Int, height: Int) {
         phase = .starting
         lastResize = (width, height)
-        service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: [
-            "action": "start" as AnyObject,
-            "mode": (mode == .screen ? "screen" : "apps") as AnyObject,
-            "maxSize": NSNumber(value: 1920),
-            "width": NSNumber(value: width),
-            "height": NSNumber(value: height),
-            "dpi": NSNumber(value: MirrorSession.dpi),
-            "maxFps": NSNumber(value: MirrorSettings.frameRate),
-            "bitrate": NSNumber(value: MirrorSettings.bitrateMbps * 1_000_000),
-            // The sound comes in a session of its own, shared by every window
-            "audio": NSNumber(value: false),
-            "keepAwake": NSNumber(value: MirrorSettings.keepAwake),
-            "session": NSNumber(value: id),
-        ]), to: device)
+        transport.start(MirrorStartRequest(screen: mode == .screen, width: width, height: height, dpi: MirrorSession.dpi,
+                                           maxFps: settings.frameRate, bitrate: settings.bitrateMbps * 1_000_000,
+                                           keepAwake: settings.keepAwake))
     }
 
     func stop() {
         pendingControl = Data()
-        service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: [
-            "action": "stop" as AnyObject,
-            "session": NSNumber(value: id),
-        ]), to: device)
-        videoTask?.cancel()
-        videoTask = nil
+        transport.stop()
         clipboardTimer?.invalidate()
         clipboardTimer = nil
         phase = .ended
@@ -163,15 +232,15 @@ final class MirrorSession: ObservableObject {
     static let dpi = 320
     var pixelsPerPoint: Double { 2 / zoom }
 
-    // MARK: Packets in
+    // MARK: Messages in
 
-    func apply(status body: DataPacket.Body) {
-        if let code = body["notice"] as? String { notice = code }
-        switch body["state"] as? String {
+    func apply(status: MirrorStatusMessage) {
+        if let code = status.notice { notice = code }
+        switch status.state {
         case "running":
             phase = .running
             beginClipboardSync()
-            if mode == .screen, MirrorSettings.screenOff, !screenOffSent {
+            if mode == .screen, settings.screenOff, !screenOffSent {
                 screenOffSent = true
                 setPhoneScreen(on: false)
             }
@@ -180,8 +249,8 @@ final class MirrorSession: ObservableObject {
                 startApp(app)
             }
         case "error":
-            failureLog = body["log"] as? String
-            phase = .failed(body["error"] as? String ?? "unknown")
+            failureLog = status.log
+            phase = .failed(status.error ?? "unknown")
         case "idle":
             if phase == .running { phase = .ended }
         default:
@@ -189,69 +258,11 @@ final class MirrorSession: ObservableObject {
         }
     }
 
-    static func parseApps(_ data: Data) -> [App] {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = object["apps"] as? [[String: Any]] else { return [] }
-        return list.compactMap { entry in
-            guard let package = entry["package"] as? String, let label = entry["label"] as? String else { return nil }
-            let icon = (entry["icon"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { NSImage(data: $0) }
-            return App(id: package, label: label, icon: icon)
-        }
+    func apply(audio state: MirrorAudioState) {
+        audio = state
     }
-
-    func attachVideo(_ task: DownloadTask) {
-        videoTask?.cancel()
-        videoTask = task
-
-        let parser = ScrcpyVideoParser()
-        let renderer = self.renderer
-        parser.onCodec = { codec in
-            if codec != ScrcpyVideoParser.codecH264 { Logger.services.error("Mirror: unexpected video codec \(codec, privacy: .public)") }
-        }
-        parser.onSession = { [weak self] width, height in
-            renderer.reset()
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.videoSize = CGSize(width: width, height: height) }
-            }
-        }
-        parser.onConfig = { renderer.configure(fromAnnexB: $0) }
-        // If the Mac falls behind (asleep, busy), the bytes waiting to be read pile up. Frames can't be dropped one by
-        // one (each depends on the last), so everything is skipped until the next key frame, which is asked for.
-        let backlog = ByteCounter()
-        var skipping = false
-        parser.onFrame = { [weak self] frame in
-            if backlog.value > Self.maxVideoBacklog, !skipping {
-                skipping = true
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self?.send(ScrcpyControl.resetVideo()) }
-                }
-            }
-            if skipping {
-                guard frame.isKeyFrame, backlog.value <= Self.maxVideoBacklog else { return }
-                skipping = false
-            }
-            let first = renderer.display(frame)
-            if first {
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self?.hasPicture = true }
-                }
-            }
-        }
-        let queue = videoQueue
-        task.start(withDataHandler: { data in
-            backlog.add(data.count)
-            queue.async {
-                parser.feed(data)
-                backlog.add(-data.count)
-            }
-        })
-    }
-
-    /// Video bytes waiting to be read before frames are skipped: about a second and a half at 16 Mbit/s
-    private static let maxVideoBacklog = 3 * 1024 * 1024
 
     func videoEnded() {
-        videoTask = nil
         if phase == .running { phase = .ended }
     }
 
@@ -279,13 +290,10 @@ final class MirrorSession: ObservableObject {
         guard !pendingControl.isEmpty else { return }
         let data = pendingControl
         pendingControl = Data()
-        service?.send(DataPacket(type: DataPacket.mirrorControlPacketType, body: [
-            "data": data.base64EncodedString() as AnyObject,
-            "session": NSNumber(value: id),
-        ]), to: device)
+        transport.control(data)
     }
 
-    func startApp(_ app: App) {
+    func startApp(_ app: MirrorApp) {
         send(ScrcpyControl.startApp(app.id))
         currentAppLabel = app.label
     }
@@ -308,6 +316,10 @@ final class MirrorSession: ObservableObject {
     func setPhoneScreen(on: Bool) {
         phoneScreenOff = !on
         send(ScrcpyControl.setDisplayPower(on: on))
+    }
+
+    func toggleMute() {
+        transport.toggleMute()
     }
 
     func dismissNotice() {
@@ -351,7 +363,7 @@ final class MirrorSession: ObservableObject {
     private func setZoom(_ value: Double) {
         guard mode == .apps, value != zoom else { return }
         zoom = value
-        UserDefaults.standard.set(value, forKey: MirrorSettings.zoomKey)
+        transport.saveZoom(value)
         // The window stays as it is; the phone gets a display with more or fewer pixels, so the apps scale
         lastResize = nil
         resize(widthPoints: CGFloat(lastPoints.width), heightPoints: CGFloat(lastPoints.height))
@@ -408,78 +420,5 @@ final class MirrorSession: ObservableObject {
         case .clipboardAck:
             break
         }
-    }
-}
-
-
-// MARK: - Audio source
-
-/// The phone's sound for all of one phone's windows: an audio-only session on the phone (session 0) that starts
-/// with the first window and ends with the last, so closing one window never cuts the sound of another.
-@MainActor
-final class MirrorAudioSource: ObservableObject {
-
-    @Published private(set) var hasAudio = false
-    @Published var isMuted = false
-
-    private let device: Device
-    private weak var service: MirrorService?
-    private var task: DownloadTask?
-    private let player = MirrorAudioPlayer()
-    private let queue = DispatchQueue(label: "soduto.mirror.audio", qos: .userInteractive)
-
-    init(device: Device, service: MirrorService) {
-        self.device = device
-        self.service = service
-    }
-
-    func start() {
-        service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: [
-            "action": "start" as AnyObject,
-            "video": NSNumber(value: false),
-            "audio": NSNumber(value: true),
-            "session": NSNumber(value: 0),
-        ]), to: device)
-    }
-
-    func stop() {
-        service?.send(DataPacket(type: DataPacket.mirrorRequestPacketType, body: [
-            "action": "stop" as AnyObject,
-            "session": NSNumber(value: 0),
-        ]), to: device)
-        task?.cancel()
-        task = nil
-        player.stop()
-        hasAudio = false
-    }
-
-    /// The phone's answer: if it can't capture audio there is simply no sound and no speaker button
-    func apply(status body: DataPacket.Body) {
-        if body["state"] as? String == "error" { hasAudio = false }
-    }
-
-    func attach(_ task: DownloadTask) {
-        self.task?.cancel()
-        self.task = task
-
-        let parser = ScrcpyAudioParser()
-        let player = self.player
-        parser.onCodec = { [weak self] codec in
-            let usable = codec == ScrcpyAudioParser.codecRaw
-            if usable { player.start() }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.hasAudio = usable }
-            }
-        }
-        parser.onSamples = { player.play($0) }
-        let queue = self.queue
-        task.start(withDataHandler: { data in
-            queue.async { parser.feed(data) }
-        })
-    }
-
-    func toggleMute() {
-        isMuted.toggle()
-        player.setMuted(isMuted)
     }
 }
