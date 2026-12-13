@@ -52,11 +52,9 @@ final class MirrorSession: ObservableObject {
 
     @Published private(set) var phase: Phase = .starting
     @Published private(set) var failureLog: String?
-    @Published var apps: [App] = []
     /// The size of the picture in the phone's pixels (what touch positions are measured in)
     @Published private(set) var videoSize: CGSize = .zero
     @Published private(set) var hasPicture = false
-    @Published var launcherVisible = true
     /// Trouble the phone reported while mirroring carries on (a code, see the notice banner)
     @Published var notice: String?
     /// Whether the phone's own screen is turned off (screen windows)
@@ -79,10 +77,11 @@ final class MirrorSession: ObservableObject {
     let mode: Mode
     var onSwitchToScreen: (() -> Void)?
     private var screenOffSent = false
+    private var appStarted = false
     /// The phone's sound, shared by all of this phone's windows (nil when it is turned off in Settings)
     let audio: MirrorAudioSource?
-    var onNewWindow: (() -> Void)?
-    var onNeedApps: (() -> Void)?
+    /// The app this window is for (windows of apps); nil mirrors the phone's own screen
+    var app: App?
     var onPreset: ((MirrorSizePreset) -> Void)?
     var onRotate: (() -> Void)?
     /// Whether this is the window the user is working in (only that one pushes the Mac's clipboard)
@@ -107,7 +106,6 @@ final class MirrorSession: ObservableObject {
         self.device = device
         self.id = id
         self.mode = mode
-        self.launcherVisible = mode == .apps
         self.audio = audio
         self.service = service
         deviceMessages.onMessage = { [weak self] message in
@@ -154,6 +152,7 @@ final class MirrorSession: ObservableObject {
 
     /// Try again after the user fixed whatever the phone complained about
     func retry(width: Int, height: Int) {
+        appStarted = false
         failureLog = nil
         hasPicture = false
         start(width: width, height: height)
@@ -175,6 +174,10 @@ final class MirrorSession: ObservableObject {
             if mode == .screen, MirrorSettings.screenOff, !screenOffSent {
                 screenOffSent = true
                 setPhoneScreen(on: false)
+            }
+            if let app, !appStarted {
+                appStarted = true
+                startApp(app)
             }
         case "error":
             failureLog = body["log"] as? String
@@ -285,7 +288,6 @@ final class MirrorSession: ObservableObject {
     func startApp(_ app: App) {
         send(ScrcpyControl.startApp(app.id))
         currentAppLabel = app.label
-        launcherVisible = false
     }
 
     /// The phone's Home key, for windows of the phone's own screen
@@ -317,13 +319,9 @@ final class MirrorSession: ObservableObject {
         send(ScrcpyControl.back(action: ScrcpyControl.actionUp))
     }
 
-    func showLauncher() {
-        if mode == .screen {
-            pressHome()
-            return
-        }
-        launcherVisible = true
-        onNeedApps?()
+    /// Home, for the phone's own screen; a window of one app has no home to go to
+    func goHome() {
+        if mode == .screen { pressHome() }
     }
 
     /// The window changed size: the phone's virtual display follows it

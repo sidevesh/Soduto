@@ -24,9 +24,9 @@ public class MirrorService: Service, DownloadTaskDelegate {
     // MARK: Types
 
     enum ActionId: ServiceAction.Id {
-        case open
-        case newWindow
-        case mirrorScreen
+        case mirror
+        case apps
+        case openApp
     }
 
     /// One mirroring window: the phone and the session number the phone knows it by
@@ -136,33 +136,59 @@ public class MirrorService: Service, DownloadTaskDelegate {
     public func actions(for device: Device) -> [ServiceAction] {
         guard device.pairingStatus == .Paired else { return [] }
         guard device.incomingCapabilities.contains(DataPacket.mirrorRequestPacketType) else { return [] }
-        var actions = [
-            ServiceAction(id: ActionId.open.rawValue, title: "Use Phone Apps",
-                          description: "Use the phone's apps in windows on this Mac, while the phone itself stays free to use",
-                          service: self, device: device, imageName: "iphone.gen3"),
-            ServiceAction(id: ActionId.mirrorScreen.rawValue, title: "Mirror Phone Screen",
-                          description: "Show what is on the phone's screen right now, and control it from this Mac",
-                          service: self, device: device, imageName: "rectangle.on.rectangle"),
-        ]
-        // The window list belongs to the main thread; anywhere else the menu simply doesn't offer a second window
-        let open = Thread.isMainThread && MainActor.assumeIsolated { self.windows.keys.contains { $0.device == device.id } }
-        if open {
-            actions.append(ServiceAction(id: ActionId.newWindow.rawValue, title: "New Phone Apps Window",
-                                         description: "Open another app in a window of its own",
-                                         service: self, device: device, imageName: "plus.rectangle.on.rectangle"))
+
+        // The phone's apps: choosing one opens a window with just that app. While the list is still coming from the
+        // phone the submenu says so, and asks for it again.
+        var children = appList(for: device.id).map { app in
+            ServiceAction(id: ActionId.openApp.rawValue, title: app.label, description: "Open \(app.label) in a window of its own",
+                          service: self, device: device, userInfo: ["package": app.package])
         }
-        return actions
+        if children.isEmpty {
+            children = [ServiceAction(id: ActionId.apps.rawValue, title: "Loading the phone\u{2019}s apps\u{2026}",
+                                      description: "The list is on its way from the phone", service: self, device: device, isEnabled: false)]
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.request(appsFor: device, minAge: 5) }
+            }
+        }
+        return [
+            ServiceAction(id: ActionId.mirror.rawValue, title: "Mirror Phone",
+                          description: "Show what is on the phone\u{2019}s screen, and control it from this Mac",
+                          service: self, device: device, imageName: "iphone.gen3"),
+            ServiceAction(id: ActionId.apps.rawValue, title: "Apps", description: "Open one of the phone\u{2019}s apps in a window of its own",
+                          service: self, device: device, children: children, imageName: "square.grid.2x2"),
+        ]
     }
 
     public func performAction(_ id: ServiceAction.Id, forDevice device: Device, userInfo: [String: Any]?) {
         guard let action = ActionId(rawValue: id) else { return }
         MainActor.assumeIsolated {
             switch action {
-            case .open: self.open(device: device)
-            case .newWindow: self.open(device: device, newWindow: true)
-            case .mirrorScreen: self.open(device: device, mode: .screen)
+            case .mirror: self.open(device: device, mode: .screen)
+            case .openApp:
+                if let package = userInfo?["package"] as? String,
+                   let app = self.appsCache[device.id]?.first(where: { $0.id == package }) {
+                    self.open(device: device, mode: .apps, app: app)
+                }
+            case .apps: break
             }
         }
+    }
+
+    // MARK: The apps list for menus
+
+    // The menus that list the phone's apps may be built on any thread, so the list they read is kept apart from the
+    // main-thread state
+    private let appListLock = NSLock()
+    private var appLists: [Device.Id: [(package: String, label: String)]] = [:]
+
+    private func appList(for deviceId: Device.Id) -> [(package: String, label: String)] {
+        appListLock.lock(); defer { appListLock.unlock() }
+        return appLists[deviceId] ?? []
+    }
+
+    private func setAppList(_ apps: [MirrorSession.App]?, for deviceId: Device.Id) {
+        appListLock.lock(); defer { appListLock.unlock() }
+        appLists[deviceId] = apps?.map { (package: $0.id, label: $0.label) }
     }
 
     // MARK: Windows and sessions
@@ -170,10 +196,11 @@ public class MirrorService: Service, DownloadTaskDelegate {
     /// Opens a mirroring window for a device: the first one, or another one when `newWindow` is set. Without it,
     /// an open window is brought forward instead. Every window is a session of its own on the phone.
     @MainActor
-    func open(device: Device, mode: MirrorSession.Mode = .apps, newWindow: Bool = false) {
+    func open(device: Device, mode: MirrorSession.Mode, app: MirrorSession.App? = nil) {
         let existing = windows.filter { $0.key.device == device.id }
-        if !newWindow, let first = existing.filter({ sessions[$0.key]?.mode == mode }).min(by: { $0.key.session < $1.key.session }) {
-            first.value.show()
+        // One window for the phone's screen, and one for each app: asking again brings it forward
+        if let same = existing.first(where: { sessions[$0.key]?.mode == mode && sessions[$0.key]?.app?.id == app?.id }) {
+            same.value.show()
             return
         }
         let number = (nextSessionNumber[device.id] ?? 0) + 1
@@ -188,13 +215,11 @@ public class MirrorService: Service, DownloadTaskDelegate {
             audioUsers[device.id, default: 0] += 1
         }
         let session = MirrorSession(device: device, id: number, service: self, audio: audio, mode: mode)
-        session.apps = appsCache[device.id] ?? []
-        session.onNewWindow = { [weak self] in self?.open(device: device, newWindow: true) }
+        session.app = app
         session.onSwitchToScreen = { [weak self] in
             self?.close(key)
             self?.open(device: device, mode: .screen)
         }
-        session.onNeedApps = { [weak self] in self?.request(appsFor: device, minAge: 60) }
         sessions[key] = session
         let window = MirrorWindowController(session: session, offset: existing.count)
         windows[key] = window
@@ -232,6 +257,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
         audioSources.removeValue(forKey: deviceId)?.stop()
         audioUsers.removeValue(forKey: deviceId)
         appsCache.removeValue(forKey: deviceId)
+        setAppList(nil, for: deviceId)
         appsRequestedAt.removeValue(forKey: deviceId)
     }
 
@@ -242,7 +268,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
     }
 
     /// Asks the phone for its apps, unless that was done less than `minAge` seconds ago (apps get installed and
-    /// removed while the windows are open, so the Home grid asks again when it is opened)
+    /// removed, so the menu asks again when it is opened and the list is old)
     func request(appsFor device: Device, minAge: TimeInterval = 0) {
         if let last = appsRequestedAt[device.id], Date().timeIntervalSince(last) < minAge { return }
         appsRequestedAt[device.id] = Date()
@@ -256,7 +282,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
             if let apps = self.appDownloads.removeValue(forKey: task.id), success {
                 let list = MirrorSession.parseApps(apps.collector.take())
                 self.appsCache[apps.deviceId] = list
-                for (key, session) in self.sessions where key.device == apps.deviceId { session.apps = list }
+                self.setAppList(list, for: apps.deviceId)
             }
             if let key = self.videoDownloads.removeValue(forKey: task.id) {
                 self.sessions[key]?.videoEnded()

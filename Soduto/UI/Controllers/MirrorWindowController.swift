@@ -49,7 +49,7 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
     private let chrome: MirrorChromePanel
     var onClose: (@MainActor () -> Void)?
 
-    private static let chromeHeight: CGFloat = 38
+    private static let chromeHeight: CGFloat = 30
     /// How near the top of the phone the pointer has to be to bring the strip up
     private static let hoverZone: CGFloat = 56
 
@@ -79,7 +79,7 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
                                    backing: .buffered, defer: false)
         super.init()
 
-        window.title = session.deviceName
+        window.title = session.app?.label ?? session.deviceName
         window.isReleasedWhenClosed = false
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -97,7 +97,7 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
         chrome.isReleasedWhenClosed = false
         chrome.isOpaque = false
         chrome.backgroundColor = .clear
-        chrome.hasShadow = false
+        chrome.hasShadow = true
         chrome.alphaValue = 0
         chrome.ignoresMouseEvents = true
         chrome.contentView = NSHostingView(rootView: MirrorChromeBar(
@@ -110,7 +110,7 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
         ))
 
         window.center()
-        if offset == 0 && session.mode == .apps {
+        if offset == 0 && session.mode == .screen {
             window.setFrameAutosaveName("PhoneMirroringWindow")
         } else {
             let origin = window.frame.origin
@@ -141,13 +141,6 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
         session.$chromeVisible
             .receive(on: DispatchQueue.main)
             .sink { [weak self] visible in self?.setChrome(visible: visible) }
-            .store(in: &cancellables)
-        session.$launcherVisible
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] visible in
-                // Back to typing into the phone once the launcher is gone
-                if !visible { self?.focusPhone() }
-            }
             .store(in: &cancellables)
     }
 
@@ -236,6 +229,11 @@ final class MirrorWindowController: NSObject, NSWindowDelegate {
     }
 
     private func setChrome(visible: Bool) {
+        // With the strip attached the phone's own top corners go square, so the two meet without a notch between
+        window.contentView?.layer?.maskedCorners = visible
+            ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        window.invalidateShadow()
         positionChrome()
         chrome.ignoresMouseEvents = !visible
         NSAnimationContext.runAnimationGroup { context in

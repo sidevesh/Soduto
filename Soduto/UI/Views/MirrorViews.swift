@@ -21,13 +21,6 @@ struct MirrorRootView: View {
                 Color.black
                 MirrorVideoView(session: session)
 
-                if session.phase == .running && session.launcherVisible {
-                    // The launcher dims the picture and takes the clicks meant for it
-                    MirrorLauncherView(session: session)
-                        .background(Color.black.opacity(0.78))
-                        .transition(.opacity)
-                }
-
                 MirrorStatusView(session: session, size: proxy.size)
 
                 VStack {
@@ -37,7 +30,6 @@ struct MirrorRootView: View {
                 }
 
             }
-            .animation(.easeInOut(duration: 0.18), value: session.launcherVisible)
         }
         .ignoresSafeArea()
     }
@@ -61,8 +53,9 @@ struct MirrorChromeBar: View {
         ZStack {
             Rectangle().fill(.regularMaterial)
             HStack {
+                // The system's own spacing: 20 points between the centres of the buttons, the first 20 from the edge
                 MirrorTrafficLights(onClose: onClose, onMinimize: onMinimize, onZoom: onZoom)
-                    .padding(.leading, 12)
+                    .padding(.leading, 14)
                 Spacer()
             }
             MirrorToolbar(session: session)
@@ -153,8 +146,8 @@ private struct MirrorToolbar: View {
     var body: some View {
         HStack(spacing: 2) {
             toolbarButton("chevron.backward", help: "Back (⌘[)") { session.goBack() }
-            toolbarButton(session.mode == .screen ? "circle" : "square.grid.2x2", help: "Home (⌘1)") { session.showLauncher() }
             if session.mode == .screen {
+                toolbarButton("circle", help: "Home (⌘1)") { session.goHome() }
                 toolbarButton("square.on.square", help: "Recent apps") { session.showRecents() }
             } else {
                 toolbarButton(isTablet ? "iphone.gen3" : "ipad.landscape",
@@ -177,8 +170,6 @@ private struct MirrorToolbar: View {
                     Button("Zoom In") { session.zoomIn() }
                     Button("Actual Size") { session.resetZoom() }
                     Button("Zoom Out") { session.zoomOut() }
-                    Divider()
-                    Button("New Window") { session.onNewWindow?() }
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -193,7 +184,7 @@ private struct MirrorToolbar: View {
             .help("More")
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .padding(.vertical, 2)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
         .opacity(session.phase == .running ? 1 : 0)
@@ -252,7 +243,7 @@ struct MirroringSettingsView: View {
         "\u{2022} Taps and typing do nothing (Xiaomi, Redmi, POCO and some others): on the phone, turn on Developer options \u{203A} USB debugging (Security settings), then restart it.",
         "\u{2022} An app shows black: it blocks screen capture (banking apps, protected video).",
         "\u{2022} No sound: it needs Android 11 or later, and on Android 11 the phone must be unlocked when mirroring starts.",
-        "\u{2022} Apps in windows need Android 10 or later; Mirror Phone Screen works from Android 6 with Shizuku.",
+        "\u{2022} Apps in windows need Android 10 or later; Mirror Phone works from Android 6 with Shizuku.",
         "\u{2022} Wireless debugging without Shizuku needs Android 11 or later.",
         "\u{2022} An app that refuses to resize may restart, or stay phone-shaped, in a wide window.",
     ].joined(separator: "\n")
@@ -290,10 +281,10 @@ struct MirroringSettingsView: View {
             Section {
                 Toggle(isOn: $screenOff) {
                     Text("Turn the Phone\u{2019}s Screen Off While Mirroring It")
-                    Text("For Mirror Phone Screen: the phone\u{2019}s display goes dark while you use it from the Mac, and comes back on when the window closes.")
+                    Text("For Mirror Phone: the phone\u{2019}s display goes dark while you use it from the Mac, and comes back on when the window closes.")
                 }
             } header: {
-                Text("Mirror Phone Screen")
+                Text("Mirror Phone")
             }
 
             Section {
@@ -306,95 +297,6 @@ struct MirroringSettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 520, height: 560)
-    }
-}
-
-
-// MARK: - Launcher
-
-/// Every app on the phone, to start one on the virtual display: what iPhone Mirroring's Home Screen is for
-private struct MirrorLauncherView: View {
-
-    @ObservedObject var session: MirrorSession
-    @State private var query = ""
-    @FocusState private var searching: Bool
-
-    private var matches: [MirrorSession.App] {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return session.apps }
-        return session.apps.filter { $0.label.localizedCaseInsensitiveContains(trimmed) }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search Apps", text: $query)
-                    .textFieldStyle(.plain)
-                    .focused($searching)
-                    .onSubmit { if let first = matches.first { session.startApp(first) } }
-                if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal, 16)
-            .padding(.top, 44)
-            .padding(.bottom, 12)
-
-            if session.apps.isEmpty {
-                Spacer()
-                ProgressView().controlSize(.small)
-                Spacer()
-            } else if matches.isEmpty {
-                Spacer()
-                Text("No apps match \u{201C}\(query)\u{201D}").foregroundStyle(.secondary)
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 76, maximum: 96), spacing: 6)], spacing: 14) {
-                        ForEach(matches) { app in
-                            Button { session.startApp(app) } label: { AppTile(app: app) }
-                                .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 20)
-                }
-            }
-        }
-        .onAppear { searching = false }
-    }
-}
-
-private struct AppTile: View {
-    let app: MirrorSession.App
-
-    var body: some View {
-        VStack(spacing: 5) {
-            Group {
-                if let icon = app.icon {
-                    Image(nsImage: icon).resizable().interpolation(.high)
-                } else {
-                    RoundedRectangle(cornerRadius: 14).fill(.gray.opacity(0.4))
-                }
-            }
-            .frame(width: 56, height: 56)
-            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
-
-            Text(app.label)
-                .font(.system(size: 11))
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-        }
-        .contentShape(Rectangle())
     }
 }
 
@@ -458,7 +360,7 @@ private struct MirrorStatusView: View {
             detail: "Switch on Wireless debugging in the phone\u{2019}s Developer options. The phone has to be on Wi-Fi. Then try again."),
         "unsupported_android": Notice(
             title: "App windows need Android 10",
-            detail: "Showing apps in windows of their own needs virtual displays, which came with Android 10. Mirroring the phone\u{2019}s own screen works on older phones too.",
+            detail: "Showing apps in windows of their own needs virtual displays, which came with Android 10. Mirror Phone, which shows the phone\u{2019}s own screen, works on older phones too.",
             retryLabel: nil,
             offersScreen: true),
         "too_many_windows": Notice(
@@ -490,7 +392,7 @@ private struct MirrorStatusView: View {
                     Button(link.label) { NSWorkspace.shared.open(url) }
                 }
                 if notice.offersScreen {
-                    Button("Mirror Screen Instead") { session.onSwitchToScreen?() }
+                    Button("Mirror Phone Instead") { session.onSwitchToScreen?() }
                         .keyboardShortcut(.defaultAction)
                 }
                 if let label = notice.retryLabel {

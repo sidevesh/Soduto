@@ -119,7 +119,7 @@ final class MirrorVideoNSView: NSView, NSTextInputClient {
     }
 
     override func otherMouseDown(with event: NSEvent) {
-        session?.showLauncher()
+        session?.goHome()
     }
 
     private func sendTouch(_ action: UInt8, _ point: (x: Int, y: Int), pressure: Float, button: Int32, buttons: Int32,
@@ -196,8 +196,7 @@ final class MirrorVideoNSView: NSView, NSTextInputClient {
         case "c": session?.copyOnPhone(cut: false)
         case "x": session?.copyOnPhone(cut: true)
         case "[": session?.goBack()
-        case "1": session?.showLauncher()
-        case "n": session?.onNewWindow?()
+        case "1": session?.goHome()
         case "r": session?.onRotate?()
         case "=", "+": session?.zoomIn()
         case "-": session?.zoomOut()
