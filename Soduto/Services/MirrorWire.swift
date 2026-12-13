@@ -24,8 +24,6 @@ enum MirrorSettings {
     static let keepAwakeKey = "MirrorKeepAwake"
     static let zoomKey = "MirrorZoom"
     static let screenOffKey = "MirrorScreenOff"
-    /// Whether windows of apps get a name and Dock icon of their own (see MirrorNamedCopies)
-    static let namedWindowsKey = "MirrorNamedWindows"
 
     static var frameRate: Int {
         let value = UserDefaults.standard.integer(forKey: frameRateKey)
@@ -38,7 +36,6 @@ enum MirrorSettings {
     static var audioEnabled: Bool { UserDefaults.standard.object(forKey: audioKey) as? Bool ?? true }
     static var keepAwake: Bool { UserDefaults.standard.object(forKey: keepAwakeKey) as? Bool ?? true }
     static var screenOff: Bool { UserDefaults.standard.object(forKey: screenOffKey) as? Bool ?? false }
-    static var namedWindows: Bool { UserDefaults.standard.object(forKey: namedWindowsKey) as? Bool ?? true }
     static var zoom: Double {
         let saved = UserDefaults.standard.double(forKey: zoomKey)
         return saved >= 0.5 && saved <= 2 ? saved : 1

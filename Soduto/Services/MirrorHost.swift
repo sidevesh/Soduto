@@ -381,7 +381,7 @@ final class MirrorHost {
         MirrorHostServer.shared.whenListening { [weak self] port in
             guard let self, !self.ended else { return }
             guard let port else { self.failed(); return }
-            self.launch(port: port, named: self.app != nil && MirrorSettings.namedWindows)
+            self.launch(port: port, named: self.app != nil)
         }
     }
 

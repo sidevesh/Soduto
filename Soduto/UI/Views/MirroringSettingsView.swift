@@ -17,7 +17,6 @@ struct MirroringSettingsView: View {
     @AppStorage(MirrorSettings.audioKey) private var audio = true
     @AppStorage(MirrorSettings.keepAwakeKey) private var keepAwake = true
     @AppStorage(MirrorSettings.screenOffKey) private var screenOff = false
-    @AppStorage(MirrorSettings.namedWindowsKey) private var namedWindows = true
     @State private var testing = false
     @State private var testResult: String?
 
@@ -71,10 +70,6 @@ struct MirroringSettingsView: View {
             }
 
             Section {
-                Toggle(isOn: $namedWindows) {
-                    Text("Show Each App Under Its Own Name")
-                    Text("An app\u{2019}s window gets the app\u{2019}s name and icon in the Dock and the app switcher. If macOS doesn\u{2019}t allow that, the windows open as Soduto Mirror with the app\u{2019}s icon.")
-                }
                 HStack {
                     Button(testing ? "Testing\u{2026}" : "Test App Windows") { runTest() }
                         .disabled(testing)
