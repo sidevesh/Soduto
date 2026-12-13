@@ -138,30 +138,36 @@ public class MirrorService: Service, DownloadTaskDelegate {
         guard device.pairingStatus == .Paired else { return [] }
         guard device.incomingCapabilities.contains(DataPacket.mirrorRequestPacketType) else { return [] }
         var actions = [
-            ServiceAction(id: ActionId.open.rawValue, title: "Mirror Phone",
-                          description: "Show and control the phone's apps in a window",
+            ServiceAction(id: ActionId.open.rawValue, title: "Use Phone Apps",
+                          description: "Use the phone's apps in windows on this Mac, while the phone itself stays free to use",
                           service: self, device: device, imageName: "iphone.gen3"),
             ServiceAction(id: ActionId.mirrorScreen.rawValue, title: "Mirror Phone Screen",
-                          description: "Show and control the phone's own screen",
+                          description: "Show what is on the phone's screen right now, and control it from this Mac",
                           service: self, device: device, imageName: "rectangle.on.rectangle"),
         ]
         // The window list belongs to the main thread; anywhere else the menu simply doesn't offer a second window
         let open = Thread.isMainThread && MainActor.assumeIsolated { self.windows.keys.contains { $0.device == device.id } }
         if open {
-            actions.append(ServiceAction(id: ActionId.newWindow.rawValue, title: "New Phone Window",
+            actions.append(ServiceAction(id: ActionId.newWindow.rawValue, title: "New Phone Apps Window",
                                          description: "Open another app in a window of its own",
                                          service: self, device: device, imageName: "plus.rectangle.on.rectangle"))
         }
-        // The phone's apps, to open one straight in a window of its own (the list is fetched when the phone connects)
-        let apps = Thread.isMainThread ? MainActor.assumeIsolated { self.appsCache[device.id] ?? [] } : []
-        if !apps.isEmpty {
-            let children = apps.map { app in
-                ServiceAction(id: ActionId.openApp.rawValue, title: app.label, description: "Open \(app.label) in a window",
-                              service: self, device: device, userInfo: ["package": app.id])
-            }
-            actions.append(ServiceAction(id: ActionId.apps.rawValue, title: "Phone Apps", description: "Open one of the phone's apps in a window",
-                                         service: self, device: device, children: children, imageName: "square.grid.2x2"))
+        // The phone's apps, to open one straight in a window of its own. The submenu is always there: while the list
+        // is still coming from the phone it says so, and asks for it again.
+        let apps = appList(for: device.id)
+        var children = apps.map { app in
+            ServiceAction(id: ActionId.openApp.rawValue, title: app.label, description: "Open \(app.label) in a window",
+                          service: self, device: device, userInfo: ["package": app.package])
         }
+        if children.isEmpty {
+            children = [ServiceAction(id: ActionId.apps.rawValue, title: "Loading the phone\u{2019}s apps\u{2026}",
+                                      description: "The list is on its way from the phone", service: self, device: device, isEnabled: false)]
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.request(appsFor: device, minAge: 5) }
+            }
+        }
+        actions.append(ServiceAction(id: ActionId.apps.rawValue, title: "Open Phone App", description: "Open one of the phone's apps in a window",
+                                     service: self, device: device, children: children, imageName: "square.grid.2x2"))
         return actions
     }
 
@@ -176,6 +182,23 @@ public class MirrorService: Service, DownloadTaskDelegate {
             case .apps: break
             }
         }
+    }
+
+    // MARK: The apps list for menus
+
+    // The menus that list the phone's apps may be built on any thread, so the list they read is kept apart from the
+    // main-thread state
+    private let appListLock = NSLock()
+    private var appLists: [Device.Id: [(package: String, label: String)]] = [:]
+
+    private func appList(for deviceId: Device.Id) -> [(package: String, label: String)] {
+        appListLock.lock(); defer { appListLock.unlock() }
+        return appLists[deviceId] ?? []
+    }
+
+    private func setAppList(_ apps: [MirrorSession.App]?, for deviceId: Device.Id) {
+        appListLock.lock(); defer { appListLock.unlock() }
+        appLists[deviceId] = apps?.map { (package: $0.id, label: $0.label) }
     }
 
     // MARK: Windows and sessions
@@ -246,6 +269,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
         audioSources.removeValue(forKey: deviceId)?.stop()
         audioUsers.removeValue(forKey: deviceId)
         appsCache.removeValue(forKey: deviceId)
+        setAppList(nil, for: deviceId)
         appsRequestedAt.removeValue(forKey: deviceId)
     }
 
@@ -270,6 +294,7 @@ public class MirrorService: Service, DownloadTaskDelegate {
             if let apps = self.appDownloads.removeValue(forKey: task.id), success {
                 let list = MirrorSession.parseApps(apps.collector.take())
                 self.appsCache[apps.deviceId] = list
+                self.setAppList(list, for: apps.deviceId)
                 for (key, session) in self.sessions where key.device == apps.deviceId { session.apps = list }
             }
             if let key = self.videoDownloads.removeValue(forKey: task.id) {
