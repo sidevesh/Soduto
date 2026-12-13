@@ -103,6 +103,9 @@ final class CallWindows {
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
+            // An (empty) toolbar makes the title bar as tall as the system Phone app's, with the window buttons centred in it
+            window.toolbar = NSToolbar(identifier: "SodutoPhoneToolbar")
+            window.toolbarStyle = .unified
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
             // See-through, so the window's side panel can blur what is behind it like the system's own apps
@@ -114,7 +117,7 @@ final class CallWindows {
             window.center()
             phoneWindow = window
         }
-        if let phoneWindow { DockPresence.shared.enter(phoneWindow, icon: NSImage(named: "Phone")) }
+        if let phoneWindow { DockPresence.shared.enter(phoneWindow) }
         NSApp.activate(ignoringOtherApps: true)
         phoneWindow?.makeKeyAndOrderFront(nil)
         if keypad {
@@ -337,26 +340,33 @@ private struct PhoneView: View {
 
     /// Like the Phone app on a Mac: the list of calls on the left, the selected person on the right
     var body: some View {
-        ZStack(alignment: .top) {
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    list
-                    if !manager.isHandlingCalls {
-                        Divider()
-                        Text(manager.statusDescription)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(8)
+        GeometryReader { geometry in
+            ZStack(alignment: .top) {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        list
+                        if !manager.isHandlingCalls {
+                            Text(manager.statusDescription)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .padding(8)
+                        }
                     }
+                    // About half the window, like the system's Phone app
+                    .frame(width: max(320, geometry.size.width * 0.46))
+                    // The details sit on a panel of their own, inset from the window's edges
+                    CallDetail(manager: manager, selection: selection, records: manager.phoneHistory ?? history.records)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .padding(.top, 52)
+                        .padding([.leading, .trailing, .bottom], 9)
                 }
-                .frame(width: 320)
-                // A real blur of what is behind the window, like the sidebar of the system's apps
-                .background { VisualEffectBackground().ignoresSafeArea() }
-                Divider()
-                CallDetail(manager: manager, selection: selection, records: manager.phoneHistory ?? history.records)
+                topBar
             }
-            topBar
         }
+        // A real blur of what is behind the window, like the system's own apps; the content runs up under the
+        // title bar, where the buttons sit on the same row as the window buttons
+        .background { VisualEffectBackground().ignoresSafeArea() }
+        .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 640, minHeight: 420)
         .onAppear { manager.refreshPhoneHistory() }
     }
@@ -365,8 +375,8 @@ private struct PhoneView: View {
 
     private var topBar: some View {
         HStack(spacing: 8) {
-            // Room for the window's traffic lights
-            Color.clear.frame(width: 64, height: 1)
+            // Room for the window's buttons
+            Color.clear.frame(width: 68, height: 1)
 
             Menu {
                 Button("Remove All Recents", role: .destructive) { history.removeAll() }
@@ -387,9 +397,14 @@ private struct PhoneView: View {
 
             Menu {
                 Picker("Show", selection: $missedOnly) {
-                    Text("All Calls").tag(false)
-                    Text("Missed").tag(true)
+                    Label("Calls", systemImage: "phone").tag(false)
+                    Label("Missed", systemImage: "phone.arrow.down.left").tag(true)
                 }
+                .pickerStyle(.inline)
+                // The phone's call log has no voicemail messages, and there is nothing to manage yet
+                Label("Voicemail", systemImage: "recordingtape").disabled(true)
+                Divider()
+                Button("Manage Filtering") {}.disabled(true)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "line.3.horizontal.decrease")
@@ -436,7 +451,7 @@ private struct PhoneView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .frame(width: 140, height: 30)
+            .frame(width: 290, height: 30)
             .modifier(GlassPill())
         }
         .padding(.horizontal, 12)
@@ -501,12 +516,12 @@ private struct PhoneView: View {
             Section {
                 let records = recents
                 if records.isEmpty {
-                    Text(emptyText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                    Text(emptyTitle)
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
+                        .padding(.vertical, 120)
                         .listRowSeparator(.hidden)
                 } else {
                     ForEach(records) { record in
@@ -527,13 +542,11 @@ private struct PhoneView: View {
                         }
                     }
                 }
-            } header: {
-                sectionTitle("Recents")
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.top, 46, for: .scrollContent)
+        .contentMargins(.top, 52, for: .scrollContent)
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -544,10 +557,9 @@ private struct PhoneView: View {
             .padding(.vertical, 4)
     }
 
-    private var emptyText: String {
-        if !trimmedQuery.isEmpty || missedOnly { return "No calls match." }
-        return fromPhone ? "The phone's call history is empty."
-            : "No recent calls.\nCalls you make or take on this Mac show up here."
+    private var emptyTitle: String {
+        if !trimmedQuery.isEmpty || missedOnly { return "No Results" }
+        return "No Recents"
     }
 
     /// The line under the name: the kind of number, as in the Phone app ("mobile", "home", "work")
@@ -643,10 +655,12 @@ private struct CallDetail: View {
 
     var body: some View {
         ZStack {
-            // Under the title bar too, so there is no dark strip at the top
-            LinearGradient(colors: [Color(red: 0.75, green: 0.81, blue: 0.94), Color(red: 0.55, green: 0.61, blue: 0.85)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
+            if selection == nil {
+                Rectangle().fill(Color.primary.opacity(0.1))
+            } else {
+                LinearGradient(colors: [Color(red: 0.75, green: 0.81, blue: 0.94), Color(red: 0.55, green: 0.61, blue: 0.85)],
+                               startPoint: .top, endPoint: .bottom)
+            }
             if let selection {
                 // Scrolls when the window is too short for everything (the smallest size is 420 high)
                 GeometryReader { geometry in
@@ -657,9 +671,9 @@ private struct CallDetail: View {
                     .scrollBounceBehavior(.basedOnSize)
                 }
             } else {
-                Text("No Call Selected")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.85))
+                Text("No Selection")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
