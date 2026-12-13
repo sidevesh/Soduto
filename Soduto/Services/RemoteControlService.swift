@@ -54,6 +54,7 @@ public class RemoteControlService: OutgoingService, ObservableObject {
     
     public let incomingCapabilities = Set<Service.Capability>([
         DataPacket.mousePadKeyboardStatePacketType,
+        DataPacket.mousePadEchoPacketType,
         DataPacket.shareInputDevicesPacketType
     ])
     public var outgoingCapabilities: Set<Service.Capability> {
@@ -160,6 +161,10 @@ public class RemoteControlService: OutgoingService, ObservableObject {
                 remoteKeyboardStates[device.id] = state.boolValue
                 DispatchQueue.main.async { self.remoteKeyboardEnabled = state.boolValue }
             }
+            return true
+        case DataPacket.mousePadEchoPacketType:
+            // The phone took a key: typing works
+            DispatchQueue.main.async { self.keyAcknowledged(by: device) }
             return true
         case DataPacket.shareInputDevicesPacketType:
             handleControlReleased(dataPacket, from: device)
@@ -397,16 +402,48 @@ public class RemoteControlService: OutgoingService, ObservableObject {
         let hint: String
         switch mode {
         case .manual:
-            hint = "Press ⌥ Option + esc to return to this Mac"
+            hint = "Press \u{2325}\u{238B} to return to this Mac"
         case .edge(let edge):
-            hint = "Move back past the \(edge.title.lowercased()) edge, or press ⌥ Option + esc"
+            hint = "Push back past the \(edge.title.lowercased()) edge, or press \u{2325}\u{238B}"
         }
-        // KDE Connect Android reports false until a text field has focus with its Remote Keyboard as the
-        // phone's keyboard, unless its accessibility keyboard receiver (newer versions) is on
-        let note = remoteKeyboardStates[device.id] == false
-            ? "To type, turn on KDE Connect’s keyboard receiver on the device, or pick its Remote Keyboard and tap a text field"
-            : nil
-        overlay.show(deviceName: device.name, symbolName: device.type.sfSymbolName, hint: hint, note: note)
+        overlay.show(deviceName: device.name, symbolName: device.type.sfSymbolName, hint: hint, note: typingNote(for: device))
+    }
+
+    /// KDE Connect Android reports false until a text field has focus with its Remote Keyboard as the phone's
+    /// keyboard, unless its accessibility keyboard receiver (newer versions) is on
+    private func typingNote(for device: Device) -> String? {
+        remoteKeyboardStates[device.id] == false ? "Typing is off on the phone" : nil
+    }
+
+    // MARK: Typing feedback
+
+    /// Soduto's Android app says when it took a key; if none is taken after a while the overlay says why
+    private var keyAckPending = false
+    private var keyAckCheck: DispatchWorkItem?
+
+    private func expectsKeyAck(_ device: Device) -> Bool { device.isAndroidCompanion }
+
+    private func keySent(to device: Device) {
+        guard expectsKeyAck(device) else { return }
+        DispatchQueue.main.async {
+            guard self.isCapturing, !self.keyAckPending else { return }
+            self.keyAckPending = true
+            let check = DispatchWorkItem { [weak self] in
+                guard let self, self.keyAckPending, self.isCapturing else { return }
+                let keyboardOff = self.remoteKeyboardStates[device.id] == false
+                self.overlay.setNote(keyboardOff ? "Turn on the phone\u{2019}s keyboard receiver" : "Tap a text field on the phone")
+            }
+            self.keyAckCheck = check
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: check)
+        }
+    }
+
+    private func keyAcknowledged(by device: Device) {
+        guard keyAckPending || keyAckCheck != nil else { return }
+        keyAckPending = false
+        keyAckCheck?.cancel()
+        keyAckCheck = nil
+        if isCapturing { overlay.setNote(typingNote(for: device)) }
     }
     
     
@@ -714,22 +751,24 @@ public class RemoteControlService: OutgoingService, ObservableObject {
     }
     
     func sendKey(_ key: String, shift: Bool, ctrl: Bool, alt: Bool, command: Bool = false, to device: Device) {
-        var body: DataPacket.Body = ["key": key as NSString, "sendAck": false as NSNumber]
+        var body: DataPacket.Body = ["key": key as NSString, "sendAck": expectsKeyAck(device) as NSNumber]
         if shift   { body["shift"] = true as NSNumber }
         if ctrl    { body["ctrl"]  = true as NSNumber }
         if alt     { body["alt"]   = true as NSNumber }
         if command { body["super"] = true as NSNumber }
         device.send(DataPacket(type: DataPacket.mousePadRequestPacketType, body: body))
+        keySent(to: device)
         Logger.services.debug("Remote control: sent key (\(key.count, privacy: .public) chars, ctrl=\(ctrl, privacy: .public)) to \(device.name, privacy: .public)")
     }
     
     func sendSpecialKey(_ keyCode: Int, shift: Bool, ctrl: Bool, alt: Bool, command: Bool = false, to device: Device) {
-        var body: DataPacket.Body = ["specialKey": keyCode as NSNumber, "sendAck": false as NSNumber]
+        var body: DataPacket.Body = ["specialKey": keyCode as NSNumber, "sendAck": expectsKeyAck(device) as NSNumber]
         if shift   { body["shift"] = true as NSNumber }
         if ctrl    { body["ctrl"]  = true as NSNumber }
         if alt     { body["alt"]   = true as NSNumber }
         if command { body["super"] = true as NSNumber }
         device.send(DataPacket(type: DataPacket.mousePadRequestPacketType, body: body))
+        keySent(to: device)
     }
     
     // Android navigation: click mappings are standard across KDE Connect Android clients, similar to a physical keyboard.
@@ -1016,6 +1055,7 @@ public enum RemoteControlNavHighlight: Equatable {
 fileprivate extension DataPacket {
     static let mousePadRequestPacketType = "kdeconnect.mousepad.request"
     static let mousePadKeyboardStatePacketType = "kdeconnect.mousepad.keyboardstate"
+    static let mousePadEchoPacketType = "kdeconnect.mousepad.echo"
     /// Device → Mac: its pointer left through the entry edge (`releaseDeltax` / `releaseDeltay`)
     static let shareInputDevicesPacketType = "kdeconnect.shareinputdevices"
     /// Mac → device: the pointer crossed the screen edge (`exitEdge`, `deltax`, `deltay`)

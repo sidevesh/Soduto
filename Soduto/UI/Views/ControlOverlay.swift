@@ -17,7 +17,7 @@ final class ControlOverlay {
         let deviceName: String
         let symbolName: String
         let hint: String
-        let note: String?
+        @Published var note: String?
 
         init(deviceName: String, symbolName: String, hint: String, note: String?) {
             self.deviceName = deviceName
@@ -28,6 +28,7 @@ final class ControlOverlay {
     }
 
     private var panel: NSPanel?
+    private var model: Model?
 
     /// Panel size; the pill is centred at its top and the transparent rest ignores the mouse
     private static let panelSize = NSSize(width: 560, height: 96)
@@ -36,6 +37,7 @@ final class ControlOverlay {
         hide(animated: false)
 
         let model = Model(deviceName: deviceName, symbolName: symbolName, hint: hint, note: note)
+        self.model = model
         let hosting = NSHostingView(rootView: ControlOverlayView(model: model))
         hosting.frame = NSRect(origin: .zero, size: Self.panelSize)
 
@@ -68,7 +70,13 @@ final class ControlOverlay {
         self.panel = panel
     }
 
+    /// Changes the last line while the pill is up (nil takes it away)
+    func setNote(_ note: String?) {
+        model?.note = note
+    }
+
     func hide(animated: Bool = true) {
+        model = nil
         guard let panel else { return }
         self.panel = nil
         guard animated else {
